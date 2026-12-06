@@ -933,7 +933,7 @@ class MainActivity : AppCompatActivity() {
         }
         try {
             val safeName = fileName.map { ch ->
-                if (ch in charArrayOf('/', '\\\\', ':', '*', '?', '"', '<', '>', '|')) '_' else ch
+                if (ch in charArrayOf('/', '\\', ':', '*', '?', '"', '<', '>', '|')) '_' else ch
             }.joinToString("").take(180).ifBlank { "NOVA_DOWNLOAD" }
             val request = DownloadManager.Request(parsed)
                 .setTitle(safeName)
