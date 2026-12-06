@@ -979,7 +979,7 @@ class MainActivity : AppCompatActivity() {
     private fun showFindDialog() {
         val field = EditText(this).apply {
             hint = "اكتب كلمة للبحث عنها"
-            singleLine = true
+            setSingleLine(true)
         }
         AlertDialog.Builder(this)
             .setTitle("بحث داخل الصفحة")
