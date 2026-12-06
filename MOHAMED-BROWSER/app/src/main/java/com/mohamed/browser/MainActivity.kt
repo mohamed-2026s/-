@@ -22,6 +22,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
@@ -64,6 +65,8 @@ class MainActivity : AppCompatActivity() {
 
     private var dark = true
     private var adBlock = true
+    private var desktopMode = false
+    private var readerMode = false
     private val prefs by lazy { getSharedPreferences("browser_data", MODE_PRIVATE) }
 
     companion object {
@@ -77,8 +80,6 @@ class MainActivity : AppCompatActivity() {
             ".mp4", ".webm", ".mkv", ".mov", ".m3u8", ".mp3", ".m4a", ".aac",
             ".pdf", ".zip", ".rar", ".7z", ".apk", ".jpg", ".jpeg", ".png", ".webp"
         )
-        // NOVA supports downloads exposed directly by websites through Android WebView.
-        // YouTube videos must use YouTube's own offline/download features where available.
         private val quickExtractors = emptyList<Pair<String, String>>()
     }
 
@@ -86,6 +87,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         dark = prefs.getBoolean("dark", true)
         adBlock = prefs.getBoolean("adblock", true)
+        desktopMode = prefs.getBoolean("desktop_mode", false)
 
         buildUi()
         setupBackHandler()
@@ -157,7 +159,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             setTextColor(fg())
             setHintTextColor(Color.GRAY)
-            hint = "ابحث أو اكتب الرابط في NOVA..."
+            hint = "ابحث أو اكتب الرابط..."
             setPadding(dp(8), 0, dp(6), 0)
             imeOptions = EditorInfo.IME_ACTION_GO
             setBackgroundColor(Color.TRANSPARENT)
@@ -245,6 +247,9 @@ class MainActivity : AppCompatActivity() {
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.textZoom = 100
+            if (desktopMode) {
+                settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            }
             settings.javaScriptCanOpenWindowsAutomatically = false
             settings.setSupportMultipleWindows(true)
             settings.allowFileAccess = false
@@ -442,14 +447,14 @@ class MainActivity : AppCompatActivity() {
                     3 -> copyToClipboard(url)
                     4 -> {
                         val fileName = URLUtil.guessFileName(url, null, null)
-                            .ifBlank { "NOVA_${System.currentTimeMillis()}" }
+                            .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
                         startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "")
                     }
                     5 -> shareText(url)
                     6 -> addTab(url, incognito = false)
                     7 -> {
                         val fileName = URLUtil.guessFileName(url, null, "image/*")
-                            .ifBlank { "NOVA_IMG_${System.currentTimeMillis()}.jpg" }
+                            .ifBlank { "MOHAMED_IMG_${System.currentTimeMillis()}.jpg" }
                         startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "image/*")
                     }
                 }
@@ -478,7 +483,7 @@ class MainActivity : AppCompatActivity() {
                     3 -> copyToClipboard(imageUrl)
                     4 -> {
                         val fileName = URLUtil.guessFileName(imageUrl, null, "image/*")
-                            .ifBlank { "NOVA_IMG_${System.currentTimeMillis()}.jpg" }
+                            .ifBlank { "MOHAMED_IMG_${System.currentTimeMillis()}.jpg" }
                         startDownloadRequest(imageUrl, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "image/*")
                     }
                     5 -> shareText(imageUrl)
@@ -504,7 +509,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("فتح في تبويب") { _, _ -> addTab(previewUrl, incognito = false) }
             .setNeutralButton("تنزيل") { _, _ ->
                 val fileName = URLUtil.guessFileName(previewUrl, null, null)
-                    .ifBlank { "NOVA_${System.currentTimeMillis()}" }
+                    .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
                 startDownloadRequest(previewUrl, fileName, previewWeb.settings.userAgentString, "")
             }
             .setNegativeButton("إغلاق") { dialog, _ ->
@@ -622,7 +627,7 @@ class MainActivity : AppCompatActivity() {
             value.startsWith("https://", ignoreCase = true) ||
                 value.startsWith("http://", ignoreCase = true) -> value
             value.contains(".") && !value.contains(" ") -> "https://$value"
-            else -> "https://www.google.com/search?q=" + URLEncoder.encode(value, "UTF-8")
+            else -> searchUrl(value)
         }
         current()?.let { tab ->
             tab.url = url
@@ -691,18 +696,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun openIntegratedDownloadSheet() {
         val tab = current()
-        val host = runCatching { Uri.parse(tab?.url.orEmpty()).host.orEmpty().lowercase() }.getOrDefault("")
-        if ((host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be") &&
-            tab?.caughtMedia.isNullOrEmpty()
-        ) {
-            AlertDialog.Builder(this)
-                .setTitle("تنزيل من YouTube")
-                .setMessage("يوتيوب لا يوفّر رابط ملف فيديو مباشرًا للمتصفح عادةً. استخدم ميزة التنزيل أو المشاهدة بلا إنترنت داخل تطبيق أو موقع YouTube عندما تكون متاحة. لن يحاول NOVA تجاوز حماية المحتوى أو قيود التنزيل.")
-                .setPositiveButton("فتح YouTube") { _, _ -> addTab("https://www.youtube.com", false) }
-                .setNegativeButton("إغلاق", null)
-                .show()
-            return
-        }
         val pageUrl = tab?.url.orEmpty()
         val caught = tab?.caughtMedia?.toList().orEmpty()
         val targetUrl = caught.firstOrNull() ?: pageUrl
@@ -730,7 +723,7 @@ class MainActivity : AppCompatActivity() {
                     when (idx) {
                         0 -> {
                             val fileName = URLUtil.guessFileName(targetUrl, null, null)
-                                .ifBlank { "NOVA_${System.currentTimeMillis()}" }
+                                .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
                             startDownloadRequest(targetUrl, fileName, tab?.web?.settings?.userAgentString.orEmpty(), "")
                             return@setItems
                         }
@@ -795,7 +788,7 @@ class MainActivity : AppCompatActivity() {
             .setItems(labels) { _, which ->
                 val url = list[which]
                 val fileName = URLUtil.guessFileName(url, null, null)
-                    .ifBlank { "NOVA_MEDIA_${System.currentTimeMillis()}" }
+                    .ifBlank { "MOHAMED_MEDIA_${System.currentTimeMillis()}" }
                 AlertDialog.Builder(this)
                     .setTitle("إجراء على الرابط")
                     .setMessage(url)
@@ -835,7 +828,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val rawName = URLUtil.guessFileName(url, disposition, mime)
-        val fileName = rawName.ifBlank { "NOVA_BROWSER_${System.currentTimeMillis()}" }
+        val fileName = rawName.ifBlank { "MOHAMED_BROWSER_${System.currentTimeMillis()}" }
 
         AlertDialog.Builder(this)
             .setTitle("تأكيد التحميل")
@@ -848,11 +841,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startDownloadRequest(url: String, fileName: String, userAgent: String, mime: String) {
-        val scheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()
-        if (scheme != "http" && scheme != "https") {
-            Toast.makeText(this, "رابط التحميل غير مدعوم. يلزم رابط HTTP أو HTTPS مباشر.", Toast.LENGTH_LONG).show()
-            return
-        }
         try {
             val request = DownloadManager.Request(Uri.parse(url))
                 .setTitle(fileName)
@@ -904,16 +892,23 @@ class MainActivity : AppCompatActivity() {
             "تبويب تصفّح متخفي جديد",
             "الإشارات المرجعية",
             "حفظ الصفحة في الإشارات المرجعية",
-            "التحميل المدمج",
-            "الروابط الملتقطة للصفحة",
+            "التحميلات وإدارة الملفات",
+            "الوسائط التي اكتشفها المتصفح",
             "سجل التصفح",
             "التنزيلات",
             "حفظ الصفحة دون إنترنت",
             "الوضع الليلي / النهاري",
             "حاجب الإعلانات: ${if (adBlock) "مفعّل" else "متوقف"}",
             "مسح سجل التصفح",
-            "بحث داخل الصفحة",
-            "مشاركة الصفحة الحالية"
+            "البحث داخل الصفحة",
+            "ترجمة الصفحة إلى العربية",
+            "وضع القراءة: ${if (readerMode) "إيقاف" else "تشغيل"}",
+            "عرض نسخة الكمبيوتر: ${if (desktopMode) "إيقاف" else "تشغيل"}",
+            "اختيار محرك البحث",
+            "مشاركة الصفحة الحالية",
+            "معلومات وأمان الموقع",
+            "فتح الصفحة في متصفح خارجي",
+            "مسح بيانات التصفح بالكامل"
         )
         AlertDialog.Builder(this)
             .setTitle("القائمة")
@@ -945,45 +940,139 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, "تم مسح السجل", Toast.LENGTH_SHORT).show()
                     }
                     14 -> showFindDialog()
-                    15 -> shareCurrentPage()
+                    15 -> translateCurrentPage()
+                    16 -> toggleReaderMode()
+                    17 -> toggleDesktopMode()
+                    18 -> chooseSearchEngine()
+                    19 -> shareCurrentPage()
+                    20 -> showSiteInfo()
+                    21 -> openCurrentExternally()
+                    22 -> clearBrowsingData()
                 }
             }
+            .show()
+    }
+
+    private fun searchUrl(query: String): String {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        return when (prefs.getString("search_engine", "Google")) {
+            "Bing" -> "https://www.bing.com/search?q=$encoded"
+            "DuckDuckGo" -> "https://duckduckgo.com/?q=$encoded"
+            else -> "https://www.google.com/search?q=$encoded"
+        }
+    }
+
+    private fun chooseSearchEngine() {
+        val engines = arrayOf("Google", "Bing", "DuckDuckGo")
+        val selected = engines.indexOf(prefs.getString("search_engine", "Google")).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("محرك البحث الافتراضي")
+            .setSingleChoiceItems(engines, selected) { dialog, which ->
+                prefs.edit().putString("search_engine", engines[which]).apply()
+                dialog.dismiss()
+                Toast.makeText(this, "تم اختيار ${engines[which]}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إغلاق", null)
             .show()
     }
 
     private fun showFindDialog() {
         val field = EditText(this).apply {
             hint = "اكتب كلمة للبحث عنها"
-            setSingleLine(true)
-            setTextColor(fg())
+            singleLine = true
         }
         AlertDialog.Builder(this)
             .setTitle("بحث داخل الصفحة")
             .setView(field)
             .setPositiveButton("بحث") { _, _ ->
-                val query = field.text.toString().trim()
-                if (query.isNotEmpty()) {
-                    current()?.web?.findAllAsync(query)
-                    current()?.web?.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
-                        if (isDoneCounting) {
-                            Toast.makeText(
-                                this,
-                                if (numberOfMatches > 0) "النتائج: $numberOfMatches" else "لا توجد نتائج",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                }
+                val term = field.text.toString().trim()
+                if (term.isNotEmpty()) current()?.web?.findAllAsync(term)
             }
-            .setNeutralButton("إلغاء البحث") { _, _ -> current()?.web?.clearMatches() }
+            .setNeutralButton("إلغاء التحديد") { _, _ -> current()?.web?.clearMatches() }
             .setNegativeButton("إغلاق", null)
             .show()
     }
 
+    private fun translateCurrentPage() {
+        val url = current()?.url.orEmpty()
+        if (!url.startsWith("http")) {
+            Toast.makeText(this, "افتح صفحة ويب أولاً", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val encoded = URLEncoder.encode(url, "UTF-8")
+        addTab("https://translate.google.com/translate?sl=auto&tl=ar&u=$encoded", incognito = current()?.isIncognito == true)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun toggleReaderMode() {
+        val web = current()?.web ?: return
+        readerMode = !readerMode
+        val js = if (readerMode) {
+            "(function(){var old=document.getElementById('nova-reader-style');if(old)return;var s=document.createElement('style');s.id='nova-reader-style';s.innerHTML='body{max-width:780px!important;margin:24px auto!important;padding:24px!important;font-family:serif!important;font-size:20px!important;line-height:1.9!important;background:#fff!important;color:#222!important}img,video,iframe,aside,nav,footer{max-width:100%;}';document.head.appendChild(s);})();"
+        } else {
+            "(function(){var s=document.getElementById('nova-reader-style');if(s)s.remove();})();"
+        }
+        web.evaluateJavascript(js, null)
+        Toast.makeText(this, if (readerMode) "تم تفعيل تنسيق القراءة" else "تم إيقاف تنسيق القراءة", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleDesktopMode() {
+        desktopMode = !desktopMode
+        prefs.edit().putBoolean("desktop_mode", desktopMode).apply()
+        tabs.forEach { tab ->
+            tab.web.settings.userAgentString = if (desktopMode) {
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            } else {
+                WebSettings.getDefaultUserAgent(this)
+            }
+            tab.web.settings.useWideViewPort = true
+            tab.web.reload()
+        }
+        Toast.makeText(this, if (desktopMode) "تم تفعيل نسخة الكمبيوتر" else "تم الرجوع لنسخة الهاتف", Toast.LENGTH_SHORT).show()
+    }
+
     private fun shareCurrentPage() {
         val tab = current() ?: return
-        val shareValue = if (tab.title.isBlank()) tab.url else "${tab.title}\n${tab.url}"
-        shareText(shareValue)
+        shareText("${tab.title}\n${tab.url}")
+    }
+
+    private fun showSiteInfo() {
+        val tab = current() ?: return
+        val uri = Uri.parse(tab.url)
+        val secure = uri.scheme.equals("https", true)
+        val message = "العنوان: ${tab.url}\n\nالاتصال: ${if (secure) "HTTPS مشفّر" else "غير مشفّر أو غير معروف"}\n\nملاحظة: المتصفح لا يستطيع ضمان موثوقية محتوى الموقع أو سلامة كل ملف يتم تنزيله."
+        AlertDialog.Builder(this)
+            .setTitle(if (secure) "معلومات الموقع" else "تحذير أمان الموقع")
+            .setMessage(message)
+            .setPositiveButton("نسخ العنوان") { _, _ -> copyToClipboard(tab.url) }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun openCurrentExternally() {
+        val url = current()?.url.orEmpty()
+        if (!url.startsWith("http")) return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+            Toast.makeText(this, "لا يوجد متصفح خارجي متاح", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun clearBrowsingData() {
+        AlertDialog.Builder(this)
+            .setTitle("مسح بيانات التصفح")
+            .setMessage("سيتم مسح السجل وملفات الكاش والكوكيز وبيانات المواقع المحفوظة. قد يؤدي ذلك إلى تسجيل خروجك من المواقع.")
+            .setPositiveButton("مسح البيانات") { _, _ ->
+                prefs.edit().putString("history", "[]").putString("bookmarks", "[]").apply()
+                tabs.forEach { it.web.clearHistory(); it.web.clearCache(true); it.caughtMedia.clear() }
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                WebStorage.getInstance().deleteAllData()
+                Toast.makeText(this, "تم مسح بيانات التصفح", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
     }
 
     private fun showSaved(key: String, title: String) {
