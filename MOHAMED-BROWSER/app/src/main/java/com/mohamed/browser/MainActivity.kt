@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Message
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
@@ -260,9 +261,46 @@ class MainActivity : AppCompatActivity() {
                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
             }
 
+            var lastTouchX = 0f
+            var lastTouchY = 0f
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                }
+                false
+            }
+
             setOnLongClickListener { view ->
-                val hit = (view as? WebView)?.hitTestResult ?: return@setOnLongClickListener false
-                handleLongPressHit(hit)
+                val targetWeb = view as? WebView ?: return@setOnLongClickListener false
+                val hit = targetWeb.hitTestResult
+                if (handleLongPressHit(hit)) {
+                    true
+                } else {
+                    val density = resources.displayMetrics.density
+                    val x = (lastTouchX / density).toInt()
+                    val y = (lastTouchY / density).toInt()
+                    val script = """
+                        (function() {
+                          var el = document.elementFromPoint($x, $y);
+                          if (!el) return '';
+                          var video = el.closest ? el.closest('video') : null;
+                          if (!video) return '';
+                          var source = video.currentSrc || video.src ||
+                            (video.querySelector('source') ? video.querySelector('source').src : '');
+                          return source || '';
+                        })();
+                    """.trimIndent()
+                    targetWeb.evaluateJavascript(script) { result ->
+                        val mediaUrl = try {
+                            org.json.JSONTokener(result ?: "\"\"").nextValue() as? String
+                        } catch (_: Exception) { null }
+                        if (!mediaUrl.isNullOrBlank() && mediaUrl.startsWith("http")) {
+                            runOnUiThread { showMediaLongPressMenu(mediaUrl, isVideo = true) }
+                        }
+                    }
+                    true
+                }
             }
 
             webViewClient = object : WebViewClient() {
@@ -412,6 +450,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showMediaLongPressMenu(mediaUrl: String, isVideo: Boolean) {
+        val kind = if (isVideo) "الفيديو" else "الوسائط"
+        val options = arrayOf(
+            "فتح $kind في تبويب جديد",
+            "فتح في تبويب متخفٍ",
+            "معاينة الرابط",
+            "نسخ رابط $kind",
+            "تنزيل $kind",
+            "مشاركة الرابط"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("خيارات $kind")
+            .setMessage(mediaUrl)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> addTab(mediaUrl, incognito = false)
+                    1 -> addTab(mediaUrl, incognito = true)
+                    2 -> showPreviewDialog(mediaUrl)
+                    3 -> copyToClipboard(mediaUrl)
+                    4 -> confirmMediaDownload(mediaUrl, if (isVideo) "video/*" else "")
+                    5 -> shareText(mediaUrl)
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun confirmMediaDownload(url: String, mime: String) {
+        val lower = url.substringBefore('?').lowercase()
+        if (lower.endsWith(".m3u8") || lower.endsWith(".mpd") || lower.startsWith("blob:")) {
+            AlertDialog.Builder(this)
+                .setTitle("نوع فيديو غير مدعوم للتنزيل المباشر")
+                .setMessage("هذا رابط بث أو رابط مؤقت، وليس ملف فيديو مباشرًا. NOVA يستطيع تنزيل ملفات الفيديو المباشرة التي يتيحها الموقع، لكنه لا يفك تشفير البث المحمي.")
+                .setPositiveButton("حسنًا", null)
+                .show()
+            return
+        }
+        val name = URLUtil.guessFileName(url, null, mime)
+            .ifBlank { "NOVA_MEDIA_${System.currentTimeMillis()}" }
+        AlertDialog.Builder(this)
+            .setTitle("تأكيد تنزيل الوسائط")
+            .setMessage("اسم الملف: $name\\nسيتم حفظه في مجلد Download.")
+            .setPositiveButton("تنزيل") { _, _ ->
+                startDownloadRequest(url, name, current()?.web?.settings?.userAgentString.orEmpty(), mime)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
     private fun showLinkOrImageMenu(url: String, isImage: Boolean) {
         val headerTitle = if (isImage) "خيارات الصورة والرابط" else "خيارات المنشور والرابط"
         val options = if (isImage) {
@@ -446,16 +533,12 @@ class MainActivity : AppCompatActivity() {
                     2 -> showPreviewDialog(url)
                     3 -> copyToClipboard(url)
                     4 -> {
-                        val fileName = URLUtil.guessFileName(url, null, null)
-                            .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
-                        startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "")
+                        confirmMediaDownload(url, "")
                     }
                     5 -> shareText(url)
                     6 -> addTab(url, incognito = false)
                     7 -> {
-                        val fileName = URLUtil.guessFileName(url, null, "image/*")
-                            .ifBlank { "MOHAMED_IMG_${System.currentTimeMillis()}.jpg" }
-                        startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "image/*")
+                        confirmMediaDownload(url, "image/*")
                     }
                 }
             }
@@ -482,9 +565,7 @@ class MainActivity : AppCompatActivity() {
                     2 -> showPreviewDialog(imageUrl)
                     3 -> copyToClipboard(imageUrl)
                     4 -> {
-                        val fileName = URLUtil.guessFileName(imageUrl, null, "image/*")
-                            .ifBlank { "MOHAMED_IMG_${System.currentTimeMillis()}.jpg" }
-                        startDownloadRequest(imageUrl, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "image/*")
+                        confirmMediaDownload(imageUrl, "image/*")
                     }
                     5 -> shareText(imageUrl)
                 }
@@ -841,12 +922,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startDownloadRequest(url: String, fileName: String, userAgent: String, mime: String) {
+        val parsed = try { Uri.parse(url) } catch (_: Exception) { null }
+        if (parsed == null || !(parsed.scheme.equals("http", true) || parsed.scheme.equals("https", true))) {
+            Toast.makeText(this, "الرابط غير صالح للتنزيل المباشر", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (url.startsWith("blob:", true) || url.startsWith("data:", true)) {
+            Toast.makeText(this, "هذا رابط مؤقت لا يدعم التنزيل المباشر", Toast.LENGTH_LONG).show()
+            return
+        }
         try {
-            val request = DownloadManager.Request(Uri.parse(url))
-                .setTitle(fileName)
+            val safeName = fileName.map { ch ->
+                if (ch in charArrayOf('/', '\\\\', ':', '*', '?', '"', '<', '>', '|')) '_' else ch
+            }.joinToString("").take(180).ifBlank { "NOVA_DOWNLOAD" }
+            val request = DownloadManager.Request(parsed)
+                .setTitle(safeName)
                 .setDescription("NOVA BROWSER")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
                 .setAllowedOverMetered(true)
                 .setAllowedOverRoaming(false)
 
@@ -1098,12 +1191,124 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showDownloads() {
-        val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
-        try {
-            startActivity(intent)
-        } catch (_: Exception) {
-            Toast.makeText(this, "افتح مجلد Download لمشاهدة الملفات", Toast.LENGTH_LONG).show()
+        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val cursor = try {
+            manager.query(DownloadManager.Query())
+        } catch (e: Exception) {
+            Toast.makeText(this, "تعذر قراءة قائمة التنزيلات: ${e.message}", Toast.LENGTH_LONG).show()
+            return
         }
+
+        val ids = mutableListOf<Long>()
+        val labels = mutableListOf<String>()
+        cursor?.use { c ->
+            val idCol = c.getColumnIndex(DownloadManager.COLUMN_ID)
+            val titleCol = c.getColumnIndex(DownloadManager.COLUMN_TITLE)
+            val statusCol = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+            val bytesCol = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+            val totalCol = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+            val reasonCol = c.getColumnIndex(DownloadManager.COLUMN_REASON)
+            while (c.moveToNext()) {
+                if (idCol < 0) continue
+                val id = c.getLong(idCol)
+                val title = if (titleCol >= 0) c.getString(titleCol).orEmpty() else "ملف"
+                val status = if (statusCol >= 0) c.getInt(statusCol) else -1
+                val done = if (bytesCol >= 0) c.getLong(bytesCol).coerceAtLeast(0) else 0L
+                val total = if (totalCol >= 0) c.getLong(totalCol) else -1L
+                val reason = if (reasonCol >= 0) c.getInt(reasonCol) else 0
+                val percent = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else -1
+                val state = when (status) {
+                    DownloadManager.STATUS_PENDING -> "في الانتظار"
+                    DownloadManager.STATUS_RUNNING -> "جارٍ التنزيل"
+                    DownloadManager.STATUS_PAUSED -> "متوقف مؤقتًا"
+                    DownloadManager.STATUS_SUCCESSFUL -> "اكتمل"
+                    DownloadManager.STATUS_FAILED -> "فشل (رمز $reason)"
+                    else -> "حالة غير معروفة"
+                }
+                val size = if (total > 0) "${formatBytes(done)} / ${formatBytes(total)}" else formatBytes(done)
+                ids.add(id)
+                labels.add("$title\\n$state${if (percent >= 0) " • $percent%" else ""} • $size")
+            }
+        }
+
+        if (ids.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("تنزيلات NOVA")
+                .setMessage("لا توجد تنزيلات مسجلة حتى الآن.")
+                .setPositiveButton("تحديث") { _, _ -> showDownloads() }
+                .setNegativeButton("إغلاق", null)
+                .show()
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("تنزيلات NOVA (${ids.size})")
+            .setItems(labels.toTypedArray()) { _, which ->
+                showDownloadItemActions(ids[which])
+            }
+            .setPositiveButton("تحديث") { _, _ -> showDownloads() }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun formatBytes(value: Long): String {
+        if (value < 1024) return "$value B"
+        val kb = value / 1024.0
+        if (kb < 1024) return String.format(java.util.Locale.US, "%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024) return String.format(java.util.Locale.US, "%.1f MB", mb)
+        return String.format(java.util.Locale.US, "%.2f GB", mb / 1024.0)
+    }
+
+    private fun showDownloadItemActions(downloadId: Long) {
+        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val cursor = manager.query(DownloadManager.Query().setFilterById(downloadId))
+        var status = -1
+        var title = "الملف"
+        var mime = "*/*"
+        cursor?.use { c ->
+            if (c.moveToFirst()) {
+                val statusCol = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                val titleCol = c.getColumnIndex(DownloadManager.COLUMN_TITLE)
+                val mimeCol = c.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE)
+                if (statusCol >= 0) status = c.getInt(statusCol)
+                if (titleCol >= 0) title = c.getString(titleCol).orEmpty()
+                if (mimeCol >= 0) mime = c.getString(mimeCol).orEmpty().ifBlank { "*/*" }
+            }
+        }
+        val actions = if (status == DownloadManager.STATUS_SUCCESSFUL) {
+            arrayOf("فتح الملف", "حذف من قائمة التنزيلات", "تحديث القائمة")
+        } else {
+            arrayOf("عرض تفاصيل التنزيل", "إلغاء وحذف التنزيل", "تحديث القائمة")
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> {
+                        if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                            val uri = manager.getUriForDownloadedFile(downloadId)
+                            if (uri != null) {
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                } catch (_: Exception) {
+                                    Toast.makeText(this, "لا يوجد تطبيق لفتح هذا الملف", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        } else {
+                            Toast.makeText(this, "التنزيل ما زال قيد المعالجة", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    1 -> {
+                        manager.remove(downloadId)
+                        Toast.makeText(this, "تم حذف التنزيل", Toast.LENGTH_SHORT).show()
+                        showDownloads()
+                    }
+                    2 -> showDownloads()
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
     }
 
     private fun savePage() {
