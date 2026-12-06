@@ -147,7 +147,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         address = EditText(this).apply {
-            singleLine = true
+            isSingleLine = true
+            maxLines = 1
             textSize = 14f
             setTextColor(fg())
             setHintTextColor(Color.GRAY)
