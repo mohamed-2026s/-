@@ -208,6 +208,35 @@ class MainActivity : AppCompatActivity() {
         webHolder = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
         root.addView(webHolder, LinearLayout.LayoutParams(-1, 0, 1f))
 
+        // Floating download shortcut, displayed above the web page.
+        val floatingDownload = TextView(this).apply {
+            text = "⬇"
+            textSize = 25f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accent())
+                setStroke(dp(2), Color.WHITE)
+            }
+            elevation = dp(8).toFloat()
+            contentDescription = "فتح قائمة التحميلات"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openIntegratedDownloadSheet() }
+            setOnLongClickListener {
+                showCaughtMediaDialog()
+                true
+            }
+        }
+        webHolder.addView(
+            floatingDownload,
+            FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM or Gravity.END).apply {
+                setMargins(0, 0, dp(16), dp(16))
+            }
+        )
+
         bottom = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             setBackgroundColor(panel())
@@ -272,7 +301,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             setOnLongClickListener { view ->
-                val targetWeb = view as? WebView ?: return@setOnLongClickListener false
+                val targetWeb = view as? WebView ?: return@setOnLongClickListener true
                 val hit = targetWeb.hitTestResult
                 if (handleLongPressHit(hit)) {
                     true
@@ -283,20 +312,42 @@ class MainActivity : AppCompatActivity() {
                     val script = """
                         (function() {
                           var el = document.elementFromPoint($x, $y);
-                          if (!el) return '';
+                          if (!el) return JSON.stringify({});
+                          var a = el.closest ? el.closest('a[href]') : null;
+                          var img = el.closest ? el.closest('img') : null;
                           var video = el.closest ? el.closest('video') : null;
-                          if (!video) return '';
-                          var source = video.currentSrc || video.src ||
-                            (video.querySelector('source') ? video.querySelector('source').src : '');
-                          return source || '';
+                          var source = video ? (video.currentSrc || video.src ||
+                            (video.querySelector('source') ? video.querySelector('source').src : '')) : '';
+                          return JSON.stringify({
+                            link: a ? a.href : '',
+                            image: img ? (img.currentSrc || img.src) : '',
+                            video: source
+                          });
                         })();
                     """.trimIndent()
                     targetWeb.evaluateJavascript(script) { result ->
-                        val mediaUrl = try {
-                            org.json.JSONTokener(result ?: "\"\"").nextValue() as? String
+                        val payload = try {
+                            org.json.JSONTokener(result ?: "\"{}\"").nextValue() as? String
                         } catch (_: Exception) { null }
-                        if (!mediaUrl.isNullOrBlank() && mediaUrl.startsWith("http")) {
-                            runOnUiThread { showMediaLongPressMenu(mediaUrl, isVideo = true) }
+                        val data = try {
+                            if (payload.isNullOrBlank()) org.json.JSONObject()
+                            else org.json.JSONObject(payload)
+                        } catch (_: Exception) { org.json.JSONObject() }
+
+                        val videoUrl = data.optString("video")
+                        val imageUrl = data.optString("image")
+                        val linkUrl = data.optString("link")
+                        runOnUiThread {
+                            when {
+                                videoUrl.startsWith("http") ->
+                                    showMediaLongPressMenu(videoUrl, isVideo = true)
+                                imageUrl.startsWith("http") ->
+                                    showImageLongPressMenu(imageUrl)
+                                linkUrl.startsWith("http") ->
+                                    showLinkOrImageMenu(linkUrl, isImage = false)
+                                else ->
+                                    showLinkOrImageMenu(targetWeb.url.orEmpty(), isImage = false)
+                            }
                         }
                     }
                     true
@@ -451,6 +502,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMediaLongPressMenu(mediaUrl: String, isVideo: Boolean) {
+        if (mediaUrl.isNotBlank()) {
+            Toast.makeText(this, mediaUrl.take(180), Toast.LENGTH_SHORT).show()
+        }
         val kind = if (isVideo) "الفيديو" else "الوسائط"
         val options = arrayOf(
             "فتح $kind في تبويب جديد",
@@ -462,7 +516,6 @@ class MainActivity : AppCompatActivity() {
         )
         AlertDialog.Builder(this)
             .setTitle("خيارات $kind")
-            .setMessage(mediaUrl)
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> addTab(mediaUrl, incognito = false)
@@ -500,6 +553,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLinkOrImageMenu(url: String, isImage: Boolean) {
+        if (url.isNotBlank()) {
+            Toast.makeText(this, url.take(180), Toast.LENGTH_SHORT).show()
+        }
         val headerTitle = if (isImage) "خيارات الصورة والرابط" else "خيارات المنشور والرابط"
         val options = if (isImage) {
             arrayOf(
@@ -525,7 +581,6 @@ class MainActivity : AppCompatActivity() {
 
         AlertDialog.Builder(this)
             .setTitle(headerTitle)
-            .setMessage(url)
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> addTab(url, incognito = false)
@@ -547,6 +602,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showImageLongPressMenu(imageUrl: String) {
+        if (imageUrl.isNotBlank()) {
+            Toast.makeText(this, imageUrl.take(180), Toast.LENGTH_SHORT).show()
+        }
         val options = arrayOf(
             "فتح الصورة في علامة تبويب جديدة",
             "فتح في تبويب تصفّح متخفي",
@@ -557,7 +615,6 @@ class MainActivity : AppCompatActivity() {
         )
         AlertDialog.Builder(this)
             .setTitle("خيارات الصورة")
-            .setMessage(imageUrl)
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> addTab(imageUrl, incognito = false)
