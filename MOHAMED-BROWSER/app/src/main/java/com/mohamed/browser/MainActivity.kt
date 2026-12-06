@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Message
 import android.view.Gravity
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.URLUtil
@@ -27,6 +28,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -43,6 +45,8 @@ class MainActivity : AppCompatActivity() {
         val web: WebView,
         var title: String = "تبويب",
         var url: String = HOME,
+        val isIncognito: Boolean = false,
+        var textZoom: Int = 100,
         val caughtMedia: LinkedHashSet<String> = linkedSetOf()
     )
 
@@ -53,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var toolbar: LinearLayout
     private lateinit var tabStrip: HorizontalScrollView
     private lateinit var tabRow: LinearLayout
+    private lateinit var progressBar: ProgressBar
     private lateinit var address: EditText
     private lateinit var webHolder: FrameLayout
     private lateinit var bottom: LinearLayout
@@ -70,12 +75,11 @@ class MainActivity : AppCompatActivity() {
         )
         private val mediaExtensions = listOf(
             ".mp4", ".webm", ".mkv", ".mov", ".m3u8", ".mp3", ".m4a", ".aac",
-            ".pdf", ".zip", ".rar", ".7z", ".apk"
+            ".pdf", ".zip", ".rar", ".7z", ".apk", ".jpg", ".jpeg", ".png", ".webp"
         )
-        private val downloaderSites = listOf(
+        private val quickExtractors = listOf(
             "Loader.to" to "https://loader.to/api/button/?url=",
             "SaveFrom" to "https://en.savefrom.net/1-youtube-video-downloader-3/",
-            "Y2Mate" to "https://www.y2mate.is/",
             "SSYouTube" to "https://ssyoutube.com/"
         )
     }
@@ -87,7 +91,7 @@ class MainActivity : AppCompatActivity() {
 
         buildUi()
         setupBackHandler()
-        addTab(HOME)
+        addTab(HOME, incognito = false)
     }
 
     private fun setupBackHandler() {
@@ -105,24 +109,26 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun fg(): Int = if (dark) Color.WHITE else Color.rgb(25, 25, 28)
     private fun bg(): Int = if (dark) Color.rgb(15, 17, 22) else Color.rgb(241, 243, 247)
     private fun panel(): Int = if (dark) Color.rgb(28, 31, 39) else Color.WHITE
+    private fun accent(): Int = Color.rgb(66, 133, 244)
 
-    private fun sharpBox(color: Int, radiusDp: Int = 6): GradientDrawable =
+    private fun sharpBox(color: Int, radiusDp: Int = 8): GradientDrawable =
         GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radiusDp).toFloat()
         }
 
-    private fun miniButton(label: String, size: Float = 14f, action: () -> Unit): TextView {
+    private fun actionButton(label: String, size: Float = 18f, action: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
             textSize = size
             gravity = Gravity.CENTER
-            setPadding(dp(5), dp(2), dp(5), dp(2))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             setTextColor(fg())
             setTypeface(null, Typeface.BOLD)
             setOnClickListener { action() }
@@ -137,24 +143,24 @@ class MainActivity : AppCompatActivity() {
 
         toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(2), dp(4), dp(1))
+            setPadding(dp(5), dp(3), dp(5), 0)
             setBackgroundColor(bg())
         }
 
         val addressRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = sharpBox(panel(), 6)
-            setPadding(dp(3), 0, dp(2), 0)
+            background = sharpBox(panel(), 8)
+            setPadding(dp(4), 0, dp(2), 0)
         }
 
         address = EditText(this).apply {
             isSingleLine = true
             maxLines = 1
-            textSize = 12.5f
+            textSize = 14f
             setTextColor(fg())
             setHintTextColor(Color.GRAY)
             hint = "ابحث أو اكتب الرابط..."
-            setPadding(dp(6), 0, dp(4), 0)
+            setPadding(dp(8), 0, dp(6), 0)
             imeOptions = EditorInfo.IME_ACTION_GO
             setBackgroundColor(Color.TRANSPARENT)
             setOnEditorActionListener { _, action, _ ->
@@ -167,10 +173,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        addressRow.addView(address, LinearLayout.LayoutParams(0, dp(30), 1f))
-        addressRow.addView(miniButton("↻", 13f) { current()?.web?.reload() })
-        addressRow.addView(miniButton("＋", 15f) { addTab(HOME) })
-        addressRow.addView(miniButton("▢", 13f) { showTabs() })
+        addressRow.addView(address, LinearLayout.LayoutParams(0, dp(40), 1f))
+        addressRow.addView(actionButton("↻", 17f) { current()?.web?.reload() })
+        addressRow.addView(actionButton("＋", 19f) { addTab(HOME, incognito = false) })
+        addressRow.addView(actionButton("▢", 17f) { showTabs() })
         toolbar.addView(addressRow)
 
         tabStrip = HorizontalScrollView(this).apply {
@@ -182,7 +188,18 @@ class MainActivity : AppCompatActivity() {
         tabStrip.addView(tabRow)
         toolbar.addView(
             tabStrip,
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) }
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) }
+        )
+
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+            progressDrawable?.setTint(accent())
+        }
+        toolbar.addView(
+            progressBar,
+            LinearLayout.LayoutParams(-1, dp(2.5f)).apply { topMargin = dp(1) }
         )
 
         root.addView(toolbar)
@@ -193,22 +210,22 @@ class MainActivity : AppCompatActivity() {
         bottom = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             setBackgroundColor(panel())
-            setPadding(0, 0, 0, 0)
+            setPadding(0, dp(2), 0, dp(2))
         }
 
         listOf("‹", "›", "⌂", "★", "↓", "⋮").forEachIndexed { index, label ->
             bottom.addView(
-                miniButton(label, 14.5f) {
+                actionButton(label, 18.5f) {
                     when (index) {
                         0 -> if (current()?.web?.canGoBack() == true) current()?.web?.goBack()
                         1 -> if (current()?.web?.canGoForward() == true) current()?.web?.goForward()
                         2 -> navigate(HOME)
                         3 -> showBookmarksDialog()
-                        4 -> openDownloadHub()
+                        4 -> openIntegratedDownloadSheet()
                         5 -> showMenu()
                     }
                 },
-                LinearLayout.LayoutParams(0, dp(34), 1f)
+                LinearLayout.LayoutParams(0, dp(46), 1f)
             )
         }
 
@@ -217,20 +234,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(): WebView {
+    private fun createWebView(incognito: Boolean): WebView {
         return WebView(this).apply {
             setBackgroundColor(Color.WHITE)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.databaseEnabled = true
+            settings.databaseEnabled = !incognito
             settings.loadsImagesAutomatically = true
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
+            settings.setSupportZoom(true)
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            settings.textZoom = 100
             settings.javaScriptCanOpenWindowsAutomatically = false
             settings.setSupportMultipleWindows(true)
             settings.allowFileAccess = false
             settings.allowContentAccess = true
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+
+            if (incognito) {
+                settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            }
+
+            setOnLongClickListener { view ->
+                val hit = (view as? WebView)?.hitTestResult ?: return@setOnLongClickListener false
+                handleLongPressHit(hit)
+            }
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -275,6 +305,8 @@ class MainActivity : AppCompatActivity() {
                         tab.url = url
                         if (tabs.indexOf(tab) == active) {
                             address.setText(url)
+                            progressBar.visibility = View.VISIBLE
+                            progressBar.progress = 10
                         }
                     }
                 }
@@ -286,15 +318,31 @@ class MainActivity : AppCompatActivity() {
                     if (!pageTitle.isNullOrBlank()) {
                         tab.title = pageTitle.take(45)
                     }
+                    view.settings.textZoom = tab.textZoom
                     if (tabs.indexOf(tab) == active) {
                         address.setText(tab.url)
+                        progressBar.progress = 100
+                        progressBar.postDelayed({ progressBar.visibility = View.GONE }, 250)
                     }
-                    addHistory(tab.title, tab.url)
+                    if (!tab.isIncognito) {
+                        addHistory(tab.title, tab.url)
+                    }
                     refreshTabs()
                 }
             }
 
             webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    if (view === current()?.web) {
+                        progressBar.progress = newProgress
+                        if (newProgress >= 100) {
+                            progressBar.postDelayed({ progressBar.visibility = View.GONE }, 200)
+                        } else if (newProgress > 0) {
+                            progressBar.visibility = View.VISIBLE
+                        }
+                    }
+                }
+
                 override fun onCreateWindow(
                     view: WebView?,
                     isDialog: Boolean,
@@ -303,8 +351,9 @@ class MainActivity : AppCompatActivity() {
                 ): Boolean {
                     if (!isUserGesture) return false
                     val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                    val newTabView = createWebView()
-                    tabs.add(BrowserTab(newTabView, title = "تبويب جديد", url = "about:blank"))
+                    val isInc = current()?.isIncognito == true
+                    val newTabView = createWebView(isInc)
+                    tabs.add(BrowserTab(newTabView, title = "تبويب جديد", url = "about:blank", isIncognito = isInc))
                     active = tabs.lastIndex
                     showActiveTabView()
                     refreshTabs()
@@ -328,6 +377,150 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun adjustZoom(delta: Int) {
+        val tab = current() ?: return
+        val nextZoom = if (delta == 0) 100 else (tab.textZoom + delta).coerceIn(50, 200)
+        tab.textZoom = nextZoom
+        tab.web.settings.textZoom = nextZoom
+        Toast.makeText(this, "حجم الصفحة: $nextZoom%", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleLongPressHit(hit: WebView.HitTestResult): Boolean {
+        val extra = hit.extra?.trim().orEmpty()
+        if (extra.isBlank()) return false
+
+        return when (hit.type) {
+            WebView.HitTestResult.IMAGE_TYPE -> {
+                showImageLongPressMenu(extra)
+                true
+            }
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                showLinkOrImageMenu(url = extra, isImage = true)
+                true
+            }
+            WebView.HitTestResult.SRC_ANCHOR_TYPE,
+            WebView.HitTestResult.EMAIL_TYPE,
+            WebView.HitTestResult.GEO_TYPE,
+            WebView.HitTestResult.PHONE_TYPE -> {
+                showLinkOrImageMenu(url = extra, isImage = false)
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun showLinkOrImageMenu(url: String, isImage: Boolean) {
+        val headerTitle = if (isImage) "خيارات الصورة والرابط" else "خيارات المنشور والرابط"
+        val options = if (isImage) {
+            arrayOf(
+                "الفتح في علامة تبويب جديدة",
+                "فتح في علامة تبويب تصفّح متخفي",
+                "معاينة الرابط داخل نافذة",
+                "نسخ عنوان الرابط",
+                "تنزيل الرابط / الصورة",
+                "مشاركة الرابط",
+                "فتح الصورة في تبويب جديد",
+                "تنزيل الصورة"
+            )
+        } else {
+            arrayOf(
+                "الفتح في علامة تبويب جديدة",
+                "فتح في علامة تبويب تصفّح متخفي",
+                "معاينة الرابط داخل نافذة",
+                "نسخ عنوان الرابط",
+                "تنزيل الرابط",
+                "مشاركة الرابط"
+            )
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(headerTitle)
+            .setMessage(url)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> addTab(url, incognito = false)
+                    1 -> addTab(url, incognito = true)
+                    2 -> showPreviewDialog(url)
+                    3 -> copyToClipboard(url)
+                    4 -> {
+                        val fileName = URLUtil.guessFileName(url, null, null)
+                            .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
+                        startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "")
+                    }
+                    5 -> shareText(url)
+                    6 -> addTab(url, incognito = false)
+                    7 -> {
+                        val fileName = URLUtil.guessFileName(url, null, "image/*")
+                            .ifBlank { "MOHAMED_IMG_${System.currentTimeMillis()}.jpg" }
+                        startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "image/*")
+                    }
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun showImageLongPressMenu(imageUrl: String) {
+        val options = arrayOf(
+            "فتح الصورة في علامة تبويب جديدة",
+            "فتح في تبويب تصفّح متخفي",
+            "معاينة الصورة",
+            "نسخ رابط الصورة",
+            "تنزيل الصورة",
+            "مشاركة رابط الصورة"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("خيارات الصورة")
+            .setMessage(imageUrl)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> addTab(imageUrl, incognito = false)
+                    1 -> addTab(imageUrl, incognito = true)
+                    2 -> showPreviewDialog(imageUrl)
+                    3 -> copyToClipboard(imageUrl)
+                    4 -> {
+                        val fileName = URLUtil.guessFileName(imageUrl, null, "image/*")
+                            .ifBlank { "MOHAMED_IMG_${System.currentTimeMillis()}.jpg" }
+                        startDownloadRequest(imageUrl, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "image/*")
+                    }
+                    5 -> shareText(imageUrl)
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showPreviewDialog(previewUrl: String) {
+        val previewWeb = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.loadsImagesAutomatically = true
+            webViewClient = WebViewClient()
+            loadUrl(previewUrl)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("معاينة سريعة")
+            .setView(previewWeb)
+            .setPositiveButton("فتح في تبويب") { _, _ -> addTab(previewUrl, incognito = false) }
+            .setNeutralButton("تنزيل") { _, _ ->
+                val fileName = URLUtil.guessFileName(previewUrl, null, null)
+                    .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
+                startDownloadRequest(previewUrl, fileName, previewWeb.settings.userAgentString, "")
+            }
+            .setNegativeButton("إغلاق") { dialog, _ ->
+                previewWeb.stopLoading()
+                previewWeb.destroy()
+                dialog.dismiss()
+            }
+            .setOnDismissListener {
+                previewWeb.stopLoading()
+                previewWeb.destroy()
+            }
+            .show()
+    }
+
     private fun isInterestingMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
@@ -346,14 +539,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun showActiveTabView() {
         val tab = current() ?: return
+        tab.web.settings.textZoom = tab.textZoom
         webHolder.removeAllViews()
         webHolder.addView(tab.web, FrameLayout.LayoutParams(-1, -1))
         address.setText(tab.url)
     }
 
-    private fun addTab(url: String) {
-        val web = createWebView()
-        val tab = BrowserTab(web, url = url)
+    private fun addTab(url: String, incognito: Boolean = false) {
+        val web = createWebView(incognito)
+        val tab = BrowserTab(web, title = if (incognito) "متخفي" else "تبويب", url = url, isIncognito = incognito)
         tabs.add(tab)
         active = tabs.lastIndex
         showActiveTabView()
@@ -385,16 +579,23 @@ class MainActivity : AppCompatActivity() {
     private fun refreshTabs() {
         tabRow.removeAllViews()
         tabs.forEachIndexed { i, tab ->
+            val chipBg = when {
+                i == active && tab.isIncognito -> Color.rgb(55, 45, 85)
+                tab.isIncognito -> Color.rgb(34, 28, 52)
+                i == active -> panel()
+                else -> bg()
+            }
             val chip = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                background = sharpBox(if (i == active) panel() else bg(), 5)
-                setPadding(dp(5), dp(1), dp(2), dp(1))
+                background = sharpBox(chipBg, 6)
+                setPadding(dp(7), dp(2), dp(4), dp(2))
             }
+            val labelText = if (tab.isIncognito) "🕵️ ${tab.title.ifBlank { "متخفي" }}" else tab.title.ifBlank { "تبويب" }
             chip.addView(
                 TextView(this).apply {
-                    text = (tab.title.ifBlank { "تبويب" }).take(14)
+                    text = labelText.take(15)
                     setTextColor(fg())
-                    textSize = 10.5f
+                    textSize = 12f
                     setOnClickListener { switchTab(i) }
                 }
             )
@@ -402,14 +603,15 @@ class MainActivity : AppCompatActivity() {
                 TextView(this).apply {
                     text = " ×"
                     setTextColor(fg())
-                    textSize = 11f
+                    textSize = 13f
+                    setPadding(dp(2), 0, dp(2), 0)
                     setOnClickListener { closeTab(i) }
                 }
             )
             tabRow.addView(
                 chip,
-                LinearLayout.LayoutParams(-2, dp(20)).apply {
-                    setMargins(dp(1.5.toInt()), dp(1), dp(1.5.toInt()), dp(1))
+                LinearLayout.LayoutParams(-2, dp(26)).apply {
+                    setMargins(dp(2), dp(1), dp(2), dp(1))
                 }
             )
         }
@@ -489,72 +691,113 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun openDownloadHub() {
+    private fun openIntegratedDownloadSheet() {
         val tab = current()
         val pageUrl = tab?.url.orEmpty()
         val caught = tab?.caughtMedia?.toList().orEmpty()
+        val targetUrl = caught.firstOrNull() ?: pageUrl
 
-        val candidateUrl = caught.firstOrNull() ?: pageUrl
-        if (candidateUrl.isBlank() || !candidateUrl.startsWith("http")) {
-            showDownloads()
-            return
-        }
-
-        val items = mutableListOf(
-            "تحميل مباشر عبر المتصفح",
-            "نسخ الرابط الحالي"
-        )
-        downloaderSites.forEach { (siteName, _) ->
-            items.add("فتح في موقع التحميل: $siteName")
+        val items = mutableListOf<String>()
+        if (targetUrl.startsWith("http")) {
+            items.add("تحميل مباشر للرابط الحالي/الملتقط")
+            items.add("نسخ الرابط")
+            quickExtractors.forEach { (name, _) ->
+                items.add("جلب عبر أداة: $name")
+            }
         }
         if (caught.isNotEmpty()) {
-            items.add("عرض الروابط الملتقطة (${caught.size})")
+            items.add("الروابط الملتقطة في الصفحة (${caught.size})")
         }
+        items.add("عرض التنزيلات على الجهاز")
 
         AlertDialog.Builder(this)
-            .setTitle("التحميل وجلب الروابط")
-            .setMessage("الرابط:\n$candidateUrl")
+            .setTitle("التحميل المدمج")
+            .setMessage(if (targetUrl.isNotBlank()) "الرابط:\n$targetUrl" else "اختر إجراء التحميل")
             .setItems(items.toTypedArray()) { _, which ->
-                when (which) {
-                    0 -> {
-                        val fileName = URLUtil.guessFileName(candidateUrl, null, null)
-                            .ifBlank { "MOHAMED_FILE_${System.currentTimeMillis()}" }
-                        startDownloadRequest(
-                            candidateUrl,
-                            fileName,
-                            tab?.web?.settings?.userAgentString.orEmpty(),
-                            ""
-                        )
-                    }
-                    1 -> copyToClipboard(candidateUrl)
-                    else -> {
-                        val siteIndex = which - 2
-                        if (siteIndex in downloaderSites.indices) {
-                            launchDownloaderSite(downloaderSites[siteIndex].second, candidateUrl)
-                        } else {
-                            showCaughtMediaDialog()
+                val hasUrl = targetUrl.startsWith("http")
+                var idx = which
+                if (hasUrl) {
+                    when (idx) {
+                        0 -> {
+                            val fileName = URLUtil.guessFileName(targetUrl, null, null)
+                                .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
+                            startDownloadRequest(targetUrl, fileName, tab?.web?.settings?.userAgentString.orEmpty(), "")
+                            return@setItems
+                        }
+                        1 -> {
+                            copyToClipboard(targetUrl)
+                            return@setItems
+                        }
+                        else -> {
+                            idx -= 2
+                            if (idx in quickExtractors.indices) {
+                                openExtractor(quickExtractors[idx].second, targetUrl)
+                                return@setItems
+                            }
+                            idx -= quickExtractors.size
                         }
                     }
                 }
+                if (caught.isNotEmpty()) {
+                    if (idx == 0) {
+                        showCaughtMediaDialog()
+                        return@setItems
+                    }
+                    idx -= 1
+                }
+                if (idx == 0) {
+                    showDownloads()
+                }
             }
-            .setNeutralButton("التنزيلات") { _, _ -> showDownloads() }
             .setNegativeButton("إغلاق", null)
             .show()
     }
 
-    private fun launchDownloaderSite(baseSiteUrl: String, targetMediaUrl: String) {
-        copyToClipboard(targetMediaUrl)
-        val finalUrl = if (baseSiteUrl.endsWith("=")) {
-            baseSiteUrl + URLEncoder.encode(targetMediaUrl, "UTF-8")
+    private fun openExtractor(extractorBase: String, sourceUrl: String) {
+        copyToClipboard(sourceUrl)
+        val finalUrl = if (extractorBase.endsWith("=")) {
+            extractorBase + URLEncoder.encode(sourceUrl, "UTF-8")
         } else {
-            baseSiteUrl
+            extractorBase
         }
-        addTab(finalUrl)
-        Toast.makeText(
-            this,
-            "تم نسخ الرابط وفتح موقع التحميل — الصقه إذا طلب الموقع ذلك",
-            Toast.LENGTH_LONG
-        ).show()
+        addTab(finalUrl, incognito = current()?.isIncognito == true)
+        Toast.makeText(this, "تم نسخ الرابط وفتح أداة التحميل", Toast.LENGTH_LONG).show()
+    }
+
+    private fun showCaughtMediaDialog() {
+        val list = current()?.caughtMedia?.toList().orEmpty()
+        if (list.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("الروابط الملتقطة")
+                .setMessage("لم يتم التقاط روابط مباشرة بعد في هذه الصفحة.")
+                .setPositiveButton("حسنًا", null)
+                .show()
+            return
+        }
+
+        val labels = list.mapIndexed { idx, mediaUrl ->
+            val name = URLUtil.guessFileName(mediaUrl, null, null)
+            "${idx + 1}. $name\n$mediaUrl"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("الروابط الملتقطة (${list.size})")
+            .setItems(labels) { _, which ->
+                val url = list[which]
+                val fileName = URLUtil.guessFileName(url, null, null)
+                    .ifBlank { "MOHAMED_MEDIA_${System.currentTimeMillis()}" }
+                AlertDialog.Builder(this)
+                    .setTitle("إجراء على الرابط")
+                    .setMessage(url)
+                    .setPositiveButton("تحميل مباشر") { _, _ ->
+                        startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "")
+                    }
+                    .setNeutralButton("نسخ") { _, _ -> copyToClipboard(url) }
+                    .setNegativeButton("مشاركة") { _, _ -> shareText(url) }
+                    .show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
     }
 
     private fun copyToClipboard(text: String) {
@@ -563,48 +806,12 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "تم نسخ الرابط", Toast.LENGTH_SHORT).show()
     }
 
-    private fun showCaughtMediaDialog() {
-        val list = current()?.caughtMedia?.toList().orEmpty()
-        if (list.isEmpty()) {
-            AlertDialog.Builder(this)
-                .setTitle("الروابط والوسائط الملتقطة")
-                .setMessage("لم يتم التقاط روابط مباشرة بعد في هذه الصفحة.")
-                .setPositiveButton("حسنًا", null)
-                .show()
-            return
+    private fun shareText(text: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
         }
-
-        val labels = list.mapIndexed { idx, mediaUrl ->
-            val shortName = URLUtil.guessFileName(mediaUrl, null, null)
-            "${idx + 1}. $shortName\n$mediaUrl"
-        }.toTypedArray()
-
-        AlertDialog.Builder(this)
-            .setTitle("الروابط الملتقطة (${list.size})")
-            .setItems(labels) { _, which ->
-                showMediaActionDialog(list[which])
-            }
-            .setNegativeButton("إغلاق", null)
-            .show()
-    }
-
-    private fun showMediaActionDialog(mediaUrl: String) {
-        val fileName = URLUtil.guessFileName(mediaUrl, null, null)
-            .ifBlank { "MOHAMED_MEDIA_${System.currentTimeMillis()}" }
-
-        AlertDialog.Builder(this)
-            .setTitle("خيارات الرابط الملتقط")
-            .setMessage("الملف: $fileName\n\nالرابط:\n$mediaUrl")
-            .setPositiveButton("تحميل مباشر") { _, _ ->
-                startDownloadRequest(mediaUrl, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "")
-            }
-            .setNeutralButton("فتح في موقع تحميل") { _, _ ->
-                launchDownloaderSite(downloaderSites.first().second, mediaUrl)
-            }
-            .setNegativeButton("نسخ") { _, _ ->
-                copyToClipboard(mediaUrl)
-            }
-            .show()
+        startActivity(Intent.createChooser(intent, "مشاركة"))
     }
 
     private fun download(url: String, userAgent: String, disposition: String, mime: String) {
@@ -660,20 +867,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showTabs() {
-        val labels = tabs.mapIndexed { i, t -> "${i + 1}. ${t.title}" }.toTypedArray()
+        val labels = tabs.mapIndexed { i, t ->
+            val prefix = if (t.isIncognito) "[متخفي] " else ""
+            "${i + 1}. $prefix${t.title}"
+        }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("علامات التبويب")
             .setItems(labels) { _, which -> switchTab(which) }
-            .setPositiveButton("تبويب جديد") { _, _ -> addTab(HOME) }
+            .setPositiveButton("تبويب عادي") { _, _ -> addTab(HOME, incognito = false) }
+            .setNeutralButton("تبويب متخفي") { _, _ -> addTab(HOME, incognito = true) }
             .setNegativeButton("إغلاق", null)
             .show()
     }
 
     private fun showMenu() {
+        val currentZoom = current()?.textZoom ?: 100
         val items = arrayOf(
+            "تكبير الصفحة (+)",
+            "تصغير الصفحة (-)",
+            "حجم الصفحة الافتراضي ($currentZoom%)",
+            "تبويب تصفّح متخفي جديد",
             "الإشارات المرجعية",
             "حفظ الصفحة في الإشارات المرجعية",
-            "التحميل وجلب الروابط",
+            "التحميل المدمج",
             "الروابط الملتقطة للصفحة",
             "سجل التصفح",
             "التنزيلات",
@@ -686,24 +902,28 @@ class MainActivity : AppCompatActivity() {
             .setTitle("القائمة")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> showBookmarksDialog()
-                    1 -> saveCurrentBookmark()
-                    2 -> openDownloadHub()
-                    3 -> showCaughtMediaDialog()
-                    4 -> showSaved("history", "سجل التصفح")
-                    5 -> showDownloads()
-                    6 -> savePage()
-                    7 -> {
+                    0 -> adjustZoom(15)
+                    1 -> adjustZoom(-15)
+                    2 -> adjustZoom(0)
+                    3 -> addTab(HOME, incognito = true)
+                    4 -> showBookmarksDialog()
+                    5 -> saveCurrentBookmark()
+                    6 -> openIntegratedDownloadSheet()
+                    7 -> showCaughtMediaDialog()
+                    8 -> showSaved("history", "سجل التصفح")
+                    9 -> showDownloads()
+                    10 -> savePage()
+                    11 -> {
                         dark = !dark
                         prefs.edit().putBoolean("dark", dark).apply()
                         recreate()
                     }
-                    8 -> {
+                    12 -> {
                         adBlock = !adBlock
                         prefs.edit().putBoolean("adblock", adBlock).apply()
                         Toast.makeText(this, "تم تحديث حاجب الإعلانات", Toast.LENGTH_SHORT).show()
                     }
-                    9 -> {
+                    13 -> {
                         prefs.edit().putString("history", "[]").apply()
                         Toast.makeText(this, "تم مسح السجل", Toast.LENGTH_SHORT).show()
                     }
