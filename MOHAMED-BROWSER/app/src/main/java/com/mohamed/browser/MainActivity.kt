@@ -447,8 +447,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            var lastMediaScanProgress = -1
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    if (view != null && newProgress in listOf(35, 60, 85) &&
+                        newProgress > lastMediaScanProgress) {
+                        lastMediaScanProgress = newProgress
+                        scanPageVideos(view)
+                    }
+                    if (newProgress < 10) lastMediaScanProgress = -1
                     if (view === current()?.web) {
                         progressBar.progress = newProgress
                         if (newProgress >= 100) {
@@ -701,11 +708,23 @@ class MainActivity : AppCompatActivity() {
         return path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".m4v") || path.endsWith(".mov")
     }
 
-    // Signed query parameters often change while the actual media path stays the same.
+    // Keep quality/format identifiers (for example itag=18/22 or quality=720),
+    // but ignore expiring signatures so repeated scans do not create duplicates.
     private fun videoIdentity(url: String): String = try {
         val u = Uri.parse(url)
-        (u.host.orEmpty() + u.path.orEmpty()).lowercase()
-    } catch (_: Exception) { url.substringBefore('?').lowercase() }
+        val meaningful = setOf(
+            "itag", "quality", "resolution", "height", "format", "f", "type",
+            "mime", "media", "variant", "video_codec", "audio"
+        )
+        val query = u.queryParameterNames
+            .filter { it.lowercase() in meaningful }
+            .sorted()
+            .joinToString("&") { key ->
+                "${key.lowercase()}=${u.getQueryParameter(key).orEmpty().lowercase()}"
+            }
+        (u.host.orEmpty() + u.path.orEmpty()).lowercase() +
+            if (query.isNotBlank()) "?$query" else ""
+    } catch (_: Exception) { url.substringBefore('&').lowercase() }
 
     private fun addVideoCandidate(tab: BrowserTab, url: String, height: Int = 0) {
         if (!isVideoUrl(url)) return
@@ -729,18 +748,37 @@ class MainActivity : AppCompatActivity() {
         val script = """
             (function() {
               var out = [];
-              var nodes = document.querySelectorAll('video');
-              nodes.forEach(function(v) {
-                var urls = [];
-                if (v.currentSrc) urls.push(v.currentSrc);
-                if (v.src) urls.push(v.src);
+              var seen = {};
+              function add(u, h) {
+                if (!u || !/^https?:/i.test(u) || seen[u]) return;
+                seen[u] = true;
+                out.push({url:u, height:h || 0});
+              }
+
+              // Actual media elements and their source variants.
+              document.querySelectorAll('video').forEach(function(v) {
+                add(v.currentSrc, v.videoHeight || 0);
+                add(v.src, v.videoHeight || 0);
                 v.querySelectorAll('source').forEach(function(s) {
-                  if (s.src) urls.push(s.src);
-                });
-                urls.forEach(function(u) {
-                  if (u && /^https?:/i.test(u)) out.push({url:u, height:v.videoHeight || 0});
+                  add(s.src, v.videoHeight || 0);
                 });
               });
+
+              // Some sites attach media URLs through source attributes rather than
+              // keeping them on the video element.
+              document.querySelectorAll('source[src], video[src]').forEach(function(el) {
+                add(el.currentSrc || el.src || el.getAttribute('src'), 0);
+              });
+
+              // Capture media files already requested by this page. This often finds
+              // direct MP4 variants that are not exposed as a normal <video src>.
+              try {
+                performance.getEntriesByType('resource').forEach(function(entry) {
+                  var u = entry.name || '';
+                  if (/\.(mp4|webm|m4v|mov|m3u8|mpd)(?:[?#]|$)/i.test(u)) add(u, 0);
+                });
+              } catch (e) {}
+
               return JSON.stringify(out);
             })();
         """.trimIndent()
@@ -772,7 +810,7 @@ class MainActivity : AppCompatActivity() {
             val path = uri?.lastPathSegment.orEmpty().lowercase()
             val query = uri?.queryParameterNames.orEmpty().associateWith { key -> uri?.getQueryParameter(key).orEmpty() }
             val source = path + " " + query.filterKeys {
-                it in setOf("quality", "resolution", "height", "format")
+                it.lowercase() in setOf("quality", "resolution", "height", "format", "itag", "f")
             }.values.joinToString(" ")
             Regex("(?:^|[^0-9])(2160|1440|1080|720|540|480|360|240)(?:p|[^0-9]|$)")
                 .find(source)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -1107,7 +1145,7 @@ class MainActivity : AppCompatActivity() {
         if (list.isEmpty()) {
             AlertDialog.Builder(this)
                 .setTitle("تحميل الفيديو")
-                .setMessage("لم نعثر على ملف فيديو مباشر. شغّل الفيديو ثم أعد الفحص. بعض المواقع، ومنها Facebook أحيانًا، تستخدم بثًا مجزأً أو روابط مؤقتة لا تكشف للمتصفح ملفات MP4 منفصلة بجودات متعددة. لن نعرض أجزاء البث كأنها فيديوهات كاملة.")
+                .setMessage("لم نعثر على رابط فيديو مباشر حتى الآن. شغّل الفيديو وانتظر عدة ثوانٍ ثم أعد الفحص. أضاف المتصفح فحص عناصر الفيديو ومصادر الصفحة وطلبات الوسائط التي ظهرت أثناء التحميل. بعض المواقع تستخدم روابط blob أو بثًا مجزأً أو روابط محمية لا يمكن تحويلها إلى ملف MP4 مباشر من WebView. لن ننشئ جودات وهمية أو ننزّل أجزاء البث كأنها فيديو كامل.")
                 .setPositiveButton("فحص مرة أخرى") { _, _ ->
                     current()?.web?.let { scanPageVideos(it) { showCaughtMediaDialog() } }
                 }
