@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val HOME = "https://www.google.com"
+        private const val SAVEFROM_HOME = "https://ar.savefrom.net/250rm/"
         private val blockedHosts = setOf(
             "doubleclick.net", "googlesyndication.com", "googleadservices.com",
             "adservice.google.com", "adnxs.com", "adsystem.com", "popads.net",
@@ -447,15 +448,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            var lastMediaScanProgress = -1
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (view != null && newProgress in listOf(35, 60, 85) &&
-                        newProgress > lastMediaScanProgress) {
-                        lastMediaScanProgress = newProgress
-                        scanPageVideos(view)
-                    }
-                    if (newProgress < 10) lastMediaScanProgress = -1
                     if (view === current()?.web) {
                         progressBar.progress = newProgress
                         if (newProgress >= 100) {
@@ -708,23 +702,11 @@ class MainActivity : AppCompatActivity() {
         return path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".m4v") || path.endsWith(".mov")
     }
 
-    // Keep quality/format identifiers (for example itag=18/22 or quality=720),
-    // but ignore expiring signatures so repeated scans do not create duplicates.
+    // Signed query parameters often change while the actual media path stays the same.
     private fun videoIdentity(url: String): String = try {
         val u = Uri.parse(url)
-        val meaningful = setOf(
-            "itag", "quality", "resolution", "height", "format", "f", "type",
-            "mime", "media", "variant", "video_codec", "audio"
-        )
-        val query = u.queryParameterNames
-            .filter { it.lowercase() in meaningful }
-            .sorted()
-            .joinToString("&") { key ->
-                "${key.lowercase()}=${u.getQueryParameter(key).orEmpty().lowercase()}"
-            }
-        (u.host.orEmpty() + u.path.orEmpty()).lowercase() +
-            if (query.isNotBlank()) "?$query" else ""
-    } catch (_: Exception) { url.substringBefore('&').lowercase() }
+        (u.host.orEmpty() + u.path.orEmpty()).lowercase()
+    } catch (_: Exception) { url.substringBefore('?').lowercase() }
 
     private fun addVideoCandidate(tab: BrowserTab, url: String, height: Int = 0) {
         if (!isVideoUrl(url)) return
@@ -748,37 +730,18 @@ class MainActivity : AppCompatActivity() {
         val script = """
             (function() {
               var out = [];
-              var seen = {};
-              function add(u, h) {
-                if (!u || !/^https?:/i.test(u) || seen[u]) return;
-                seen[u] = true;
-                out.push({url:u, height:h || 0});
-              }
-
-              // Actual media elements and their source variants.
-              document.querySelectorAll('video').forEach(function(v) {
-                add(v.currentSrc, v.videoHeight || 0);
-                add(v.src, v.videoHeight || 0);
+              var nodes = document.querySelectorAll('video');
+              nodes.forEach(function(v) {
+                var urls = [];
+                if (v.currentSrc) urls.push(v.currentSrc);
+                if (v.src) urls.push(v.src);
                 v.querySelectorAll('source').forEach(function(s) {
-                  add(s.src, v.videoHeight || 0);
+                  if (s.src) urls.push(s.src);
+                });
+                urls.forEach(function(u) {
+                  if (u && /^https?:/i.test(u)) out.push({url:u, height:v.videoHeight || 0});
                 });
               });
-
-              // Some sites attach media URLs through source attributes rather than
-              // keeping them on the video element.
-              document.querySelectorAll('source[src], video[src]').forEach(function(el) {
-                add(el.currentSrc || el.src || el.getAttribute('src'), 0);
-              });
-
-              // Capture media files already requested by this page. This often finds
-              // direct MP4 variants that are not exposed as a normal <video src>.
-              try {
-                performance.getEntriesByType('resource').forEach(function(entry) {
-                  var u = entry.name || '';
-                  if (/\.(mp4|webm|m4v|mov|m3u8|mpd)(?:[?#]|$)/i.test(u)) add(u, 0);
-                });
-              } catch (e) {}
-
               return JSON.stringify(out);
             })();
         """.trimIndent()
@@ -810,7 +773,7 @@ class MainActivity : AppCompatActivity() {
             val path = uri?.lastPathSegment.orEmpty().lowercase()
             val query = uri?.queryParameterNames.orEmpty().associateWith { key -> uri?.getQueryParameter(key).orEmpty() }
             val source = path + " " + query.filterKeys {
-                it.lowercase() in setOf("quality", "resolution", "height", "format", "itag", "f")
+                it in setOf("quality", "resolution", "height", "format")
             }.values.joinToString(" ")
             Regex("(?:^|[^0-9])(2160|1440|1080|720|540|480|360|240)(?:p|[^0-9]|$)")
                 .find(source)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -1072,60 +1035,56 @@ class MainActivity : AppCompatActivity() {
         val caught = tab?.caughtMedia?.toList().orEmpty()
         val targetUrl = caught.firstOrNull() ?: pageUrl
 
-        val items = mutableListOf<String>()
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
         if (targetUrl.startsWith("http")) {
-            items.add("تحميل مباشر للرابط الحالي/الملتقط")
-            items.add("نسخ الرابط")
-            quickExtractors.forEach { (name, _) ->
-                items.add("جلب عبر أداة: $name")
+            actions += "تحميل مباشر للرابط الحالي/الملتقط" to {
+                val fileName = URLUtil.guessFileName(targetUrl, null, null)
+                    .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
+                startDownloadRequest(targetUrl, fileName, tab?.web?.settings?.userAgentString.orEmpty(), "")
+            }
+            actions += "فتح SaveFrom مع إرسال الرابط تلقائيًا" to { openSaveFrom(targetUrl) }
+            actions += "فتح صفحة SaveFrom العربية" to { openSaveFromHome(targetUrl) }
+            actions += "نسخ الرابط" to { copyToClipboard(targetUrl) }
+            quickExtractors.forEach { (name, base) ->
+                actions += "جلب عبر أداة: $name" to { openExtractor(base, targetUrl) }
             }
         }
         if (caught.isNotEmpty()) {
-            items.add("الروابط الملتقطة في الصفحة (${caught.size})")
+            actions += "اختيار فيديو من الروابط الملتقطة (${caught.size})" to { showCaughtMediaDialog() }
         }
-        items.add("عرض التنزيلات على الجهاز")
+        actions += "عرض التنزيلات على الجهاز" to { showDownloads() }
 
         AlertDialog.Builder(this)
             .setTitle("التحميل المدمج")
-            .setMessage(if (targetUrl.isNotBlank()) "الرابط:\n$targetUrl" else "اختر إجراء التحميل")
-            .setItems(items.toTypedArray()) { _, which ->
-                val hasUrl = targetUrl.startsWith("http")
-                var idx = which
-                if (hasUrl) {
-                    when (idx) {
-                        0 -> {
-                            val fileName = URLUtil.guessFileName(targetUrl, null, null)
-                                .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
-                            startDownloadRequest(targetUrl, fileName, tab?.web?.settings?.userAgentString.orEmpty(), "")
-                            return@setItems
-                        }
-                        1 -> {
-                            copyToClipboard(targetUrl)
-                            return@setItems
-                        }
-                        else -> {
-                            idx -= 2
-                            if (idx in quickExtractors.indices) {
-                                openExtractor(quickExtractors[idx].second, targetUrl)
-                                return@setItems
-                            }
-                            idx -= quickExtractors.size
-                        }
-                    }
-                }
-                if (caught.isNotEmpty()) {
-                    if (idx == 0) {
-                        showCaughtMediaDialog()
-                        return@setItems
-                    }
-                    idx -= 1
-                }
-                if (idx == 0) {
-                    showDownloads()
-                }
+            .setMessage(if (targetUrl.isNotBlank()) "الرابط:\n$targetUrl\n\nيمكنك التنزيل مباشرة أو فتح SaveFrom." else "اختر إجراء التحميل")
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+                actions.getOrNull(which)?.second?.invoke()
             }
             .setNegativeButton("إغلاق", null)
             .show()
+    }
+
+    // SaveFrom documents the sfrom.net/<original-url> shortcut for submitting a link.
+    private fun openSaveFrom(sourceUrl: String) {
+        if (!sourceUrl.startsWith("http://", true) && !sourceUrl.startsWith("https://", true)) {
+            Toast.makeText(this, "لا يوجد رابط فيديو صالح لإرساله إلى SaveFrom", Toast.LENGTH_LONG).show()
+            return
+        }
+        copyToClipboard(sourceUrl)
+        val shortcutUrl = "https://sfrom.net/$sourceUrl"
+        addTab(shortcutUrl, incognito = current()?.isIncognito == true)
+        Toast.makeText(this, "تم فتح اختصار SaveFrom بالرابط. إذا لم يتعرف الموقع عليه، الصق الرابط المنسوخ في خانة الموقع.", Toast.LENGTH_LONG).show()
+    }
+
+    // Opens the exact Arabic SaveFrom page requested by the user as a manual fallback.
+    private fun openSaveFromHome(sourceUrl: String) {
+        if (!sourceUrl.startsWith("http://", true) && !sourceUrl.startsWith("https://", true)) {
+            Toast.makeText(this, "لا يوجد رابط صفحة صالح", Toast.LENGTH_LONG).show()
+            return
+        }
+        copyToClipboard(sourceUrl)
+        addTab(SAVEFROM_HOME, incognito = current()?.isIncognito == true)
+        Toast.makeText(this, "تم نسخ رابط الفيديو وفتح SaveFrom العربي. الصق الرابط في خانة الموقع.", Toast.LENGTH_LONG).show()
     }
 
     private fun openExtractor(extractorBase: String, sourceUrl: String) {
@@ -1145,7 +1104,7 @@ class MainActivity : AppCompatActivity() {
         if (list.isEmpty()) {
             AlertDialog.Builder(this)
                 .setTitle("تحميل الفيديو")
-                .setMessage("لم نعثر على رابط فيديو مباشر حتى الآن. شغّل الفيديو وانتظر عدة ثوانٍ ثم أعد الفحص. أضاف المتصفح فحص عناصر الفيديو ومصادر الصفحة وطلبات الوسائط التي ظهرت أثناء التحميل. بعض المواقع تستخدم روابط blob أو بثًا مجزأً أو روابط محمية لا يمكن تحويلها إلى ملف MP4 مباشر من WebView. لن ننشئ جودات وهمية أو ننزّل أجزاء البث كأنها فيديو كامل.")
+                .setMessage("لم نعثر على ملف فيديو مباشر. شغّل الفيديو ثم أعد الفحص. بعض المواقع، ومنها Facebook أحيانًا، تستخدم بثًا مجزأً أو روابط مؤقتة لا تكشف للمتصفح ملفات MP4 منفصلة بجودات متعددة. لن نعرض أجزاء البث كأنها فيديوهات كاملة.")
                 .setPositiveButton("فحص مرة أخرى") { _, _ ->
                     current()?.web?.let { scanPageVideos(it) { showCaughtMediaDialog() } }
                 }
@@ -1179,12 +1138,12 @@ class MainActivity : AppCompatActivity() {
                 AlertDialog.Builder(this)
                     .setTitle("تنزيل الفيديو")
                     .setMessage("الجودة: $quality\nسيتم استخدام ملفات تعريف الارتباط ومرجع الصفحة الحالي عند توفرهما. إذا رفض الموقع الرابط فلن يكون الملف صالحًا.")
-                    .setPositiveButton("تنزيل") { _, _ ->
+                    .setPositiveButton("تنزيل مباشر") { _, _ ->
                         val activeTab = current()
                         startDownloadRequest(url, fileName, activeTab?.web?.settings?.userAgentString.orEmpty(), "video/*", activeTab?.url.orEmpty())
                     }
-                    .setNeutralButton("نسخ الرابط") { _, _ -> copyToClipboard(url) }
-                    .setNegativeButton("إلغاء", null)
+                    .setNeutralButton("فتح عبر SaveFrom") { _, _ -> openSaveFrom(url) }
+                    .setNegativeButton("نسخ الرابط") { _, _ -> copyToClipboard(url) }
                     .show()
             }
             .setPositiveButton("فحص مرة أخرى") { _, _ ->
