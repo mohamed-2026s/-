@@ -92,7 +92,7 @@ class MainActivity : AppCompatActivity() {
 
         buildUi()
         setupBackHandler()
-        addTab(HOME, incognito = false)
+        addHomeTab(incognito = false)
     }
 
     private fun setupBackHandler() {
@@ -144,13 +144,13 @@ class MainActivity : AppCompatActivity() {
 
         toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(5), dp(3), dp(5), 0)
+            setPadding(dp(8), dp(8), dp(8), 0)
             setBackgroundColor(bg())
         }
 
         val addressRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = sharpBox(panel(), 8)
+            background = sharpBox(panel(), 16)
             setPadding(dp(4), 0, dp(2), 0)
         }
 
@@ -176,7 +176,7 @@ class MainActivity : AppCompatActivity() {
 
         addressRow.addView(address, LinearLayout.LayoutParams(0, dp(40), 1f))
         addressRow.addView(actionButton("↻", 17f) { current()?.web?.reload() })
-        addressRow.addView(actionButton("＋", 19f) { addTab(HOME, incognito = false) })
+        addressRow.addView(actionButton("＋", 19f) { addHomeTab(incognito = false) })
         addressRow.addView(actionButton("▢", 17f) { showTabs() })
         toolbar.addView(addressRow)
 
@@ -249,7 +249,7 @@ class MainActivity : AppCompatActivity() {
                     when (index) {
                         0 -> if (current()?.web?.canGoBack() == true) current()?.web?.goBack()
                         1 -> if (current()?.web?.canGoForward() == true) current()?.web?.goForward()
-                        2 -> navigate(HOME)
+                        2 -> openHome()
                         3 -> showBookmarksDialog()
                         4 -> openIntegratedDownloadSheet()
                         5 -> showMenu()
@@ -394,9 +394,9 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                     val tab = tabs.firstOrNull { it.web === view } ?: return
                     if (!url.isNullOrBlank()) {
-                        tab.url = url
+                        tab.url = if (url.startsWith("https://mohamed.browser/")) "about:home" else url
                         if (tabs.indexOf(tab) == active) {
-                            address.setText(url)
+                            address.setText(if (tab.url == "about:home") "صفحة البداية" else tab.url)
                             progressBar.visibility = View.VISIBLE
                             progressBar.progress = 10
                         }
@@ -405,14 +405,18 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     val tab = tabs.firstOrNull { it.web === view } ?: return
-                    tab.url = url ?: tab.url
+                    if (!url.isNullOrBlank() && !url.startsWith("https://mohamed.browser/")) {
+                        tab.url = url
+                    } else if (url?.startsWith("https://mohamed.browser/") == true) {
+                        tab.url = "about:home"
+                    }
                     val pageTitle = view.title?.trim()
                     if (!pageTitle.isNullOrBlank()) {
                         tab.title = pageTitle.take(45)
                     }
                     view.settings.textZoom = tab.textZoom
                     if (tabs.indexOf(tab) == active) {
-                        address.setText(tab.url)
+                        address.setText(if (tab.url == "about:home") "صفحة البداية" else tab.url)
                         progressBar.progress = 100
                         progressBar.postDelayed({ progressBar.visibility = View.GONE }, 250)
                     }
@@ -535,16 +539,16 @@ class MainActivity : AppCompatActivity() {
         if (lower.endsWith(".m3u8") || lower.endsWith(".mpd") || lower.startsWith("blob:")) {
             AlertDialog.Builder(this)
                 .setTitle("نوع فيديو غير مدعوم للتنزيل المباشر")
-                .setMessage("هذا رابط بث أو رابط مؤقت، وليس ملف فيديو مباشرًا. NOVA يستطيع تنزيل ملفات الفيديو المباشرة التي يتيحها الموقع، لكنه لا يفك تشفير البث المحمي.")
+                .setMessage("هذا رابط بث أو رابط مؤقت، وليس ملف فيديو مباشرًا. MOHAMED يستطيع تنزيل ملفات الفيديو المباشرة التي يتيحها الموقع، لكنه لا يفك تشفير البث المحمي.")
                 .setPositiveButton("حسنًا", null)
                 .show()
             return
         }
         val name = URLUtil.guessFileName(url, null, mime)
-            .ifBlank { "NOVA_MEDIA_${System.currentTimeMillis()}" }
+            .ifBlank { "MOHAMED_MEDIA_${System.currentTimeMillis()}" }
         AlertDialog.Builder(this)
             .setTitle("تأكيد تنزيل الوسائط")
-            .setMessage("اسم الملف: $name\\nسيتم حفظه في مجلد Download.")
+            .setMessage("اسم الملف: $name\nسيتم حفظه في مجلد Download.")
             .setPositiveButton("تنزيل") { _, _ ->
                 startDownloadRequest(url, name, current()?.web?.settings?.userAgentString.orEmpty(), mime)
             }
@@ -683,10 +687,78 @@ class MainActivity : AppCompatActivity() {
         tab.web.settings.textZoom = tab.textZoom
         webHolder.removeAllViews()
         webHolder.addView(tab.web, FrameLayout.LayoutParams(-1, -1))
-        address.setText(tab.url)
+        address.setText(if (tab.url == "about:home") "صفحة البداية" else tab.url)
+    }
+
+    private fun homePageHtml(): String = """
+        <!doctype html>
+        <html lang="ar" dir="rtl">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+          <title>MOHAMED BROWSER</title>
+          <style>
+            *{box-sizing:border-box} body{margin:0;min-height:100vh;background:radial-gradient(circle at 15% 5%,#263d65 0,#111827 42%,#0b1020 100%);color:#f8fafc;font-family:Arial,Tahoma,sans-serif;padding:28px 18px 36px}
+            .wrap{max-width:720px;margin:0 auto}.brand{font-size:13px;letter-spacing:3px;color:#9db8ff;font-weight:800;text-align:center;margin-top:8vh}
+            h1{text-align:center;font-size:30px;margin:12px 0 8px}.sub{text-align:center;color:#aab7cc;font-size:14px;margin:0 0 28px}
+            form{display:flex;gap:8px;background:#fff;padding:7px;border-radius:18px;box-shadow:0 14px 38px #0005}
+            input{flex:1;min-width:0;border:0;outline:0;padding:12px 10px;font-size:16px;color:#172033;background:transparent}
+            button{border:0;border-radius:13px;background:#3978ef;color:white;padding:0 19px;font-weight:700;font-size:15px}
+            .section{font-size:13px;color:#aab7cc;margin:30px 2px 13px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+            a.tile{color:#f8fafc;text-decoration:none;background:#ffffff12;border:1px solid #ffffff18;border-radius:17px;min-height:94px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;font-size:12px;backdrop-filter:blur(12px)}
+            .ico{width:38px;height:38px;border-radius:13px;background:#ffffff18;display:grid;place-items:center;font-size:21px}
+            .foot{text-align:center;color:#71809b;font-size:11px;margin-top:36px}
+            @media(max-width:380px){.grid{gap:8px}a.tile{min-height:82px}.ico{width:34px;height:34px}}
+          </style>
+        </head>
+        <body><main class="wrap">
+          <div class="brand">MOHAMED BROWSER</div>
+          <h1>كل الإنترنت في مكان واحد</h1>
+          <p class="sub">تصفح أسرع، أدواتك المفضلة، وخصوصيتك بين يديك</p>
+          <form action="https://www.google.com/search" method="get">
+            <input name="q" type="search" placeholder="ابحث في الإنترنت..." autocomplete="off">
+            <button type="submit">بحث</button>
+          </form>
+          <div class="section">مواقع سريعة</div>
+          <div class="grid">
+            <a class="tile" href="https://www.google.com"><span class="ico">🔎</span><span>Google</span></a>
+            <a class="tile" href="https://www.youtube.com"><span class="ico">▶️</span><span>YouTube</span></a>
+            <a class="tile" href="https://www.facebook.com"><span class="ico">f</span><span>Facebook</span></a>
+            <a class="tile" href="https://www.tiktok.com"><span class="ico">♪</span><span>TikTok</span></a>
+            <a class="tile" href="https://www.wikipedia.org"><span class="ico">🌐</span><span>Wikipedia</span></a>
+            <a class="tile" href="https://mail.google.com"><span class="ico">✉️</span><span>Gmail</span></a>
+            <a class="tile" href="https://www.bing.com"><span class="ico">ⓑ</span><span>Bing</span></a>
+            <a class="tile" href="https://duckduckgo.com"><span class="ico">🦆</span><span>DuckDuckGo</span></a>
+          </div>
+          <div class="foot">صفحة البداية الخاصة بمتصفح MOHAMED</div>
+        </main></body></html>
+    """.trimIndent()
+
+    private fun addHomeTab(incognito: Boolean) {
+        val web = createWebView(incognito)
+        val tab = BrowserTab(web, title = "صفحة البداية", url = "about:home", isIncognito = incognito)
+        tabs.add(tab)
+        active = tabs.lastIndex
+        showActiveTabView()
+        web.loadDataWithBaseURL("https://mohamed.browser/", homePageHtml(), "text/html", "UTF-8", null)
+        refreshTabs()
+    }
+
+    private fun openHome() {
+        val tab = current() ?: return
+        tab.title = "صفحة البداية"
+        tab.url = "about:home"
+        tab.caughtMedia.clear()
+        tab.web.loadDataWithBaseURL("https://mohamed.browser/", homePageHtml(), "text/html", "UTF-8", null)
+        address.setText("صفحة البداية")
+        refreshTabs()
     }
 
     private fun addTab(url: String, incognito: Boolean = false) {
+        if (url == "about:home") {
+            addHomeTab(incognito)
+            return
+        }
         val web = createWebView(incognito)
         val tab = BrowserTab(web, title = if (incognito) "متخفي" else "تبويب", url = url, isIncognito = incognito)
         tabs.add(tab)
@@ -991,10 +1063,10 @@ class MainActivity : AppCompatActivity() {
         try {
             val safeName = fileName.map { ch ->
                 if (ch in charArrayOf('/', '\\', ':', '*', '?', '"', '<', '>', '|')) '_' else ch
-            }.joinToString("").take(180).ifBlank { "NOVA_DOWNLOAD" }
+            }.joinToString("").take(180).ifBlank { "MOHAMED_DOWNLOAD" }
             val request = DownloadManager.Request(parsed)
                 .setTitle(safeName)
-                .setDescription("NOVA BROWSER")
+                .setDescription("MOHAMED BROWSER")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
                 .setAllowedOverMetered(true)
@@ -1027,8 +1099,8 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("علامات التبويب")
             .setItems(labels) { _, which -> switchTab(which) }
-            .setPositiveButton("تبويب عادي") { _, _ -> addTab(HOME, incognito = false) }
-            .setNeutralButton("تبويب متخفي") { _, _ -> addTab(HOME, incognito = true) }
+            .setPositiveButton("تبويب عادي") { _, _ -> addHomeTab(incognito = false) }
+            .setNeutralButton("تبويب متخفي") { _, _ -> addHomeTab(incognito = true) }
             .setNegativeButton("إغلاق", null)
             .show()
     }
@@ -1067,7 +1139,7 @@ class MainActivity : AppCompatActivity() {
                     0 -> adjustZoom(15)
                     1 -> adjustZoom(-15)
                     2 -> adjustZoom(0)
-                    3 -> addTab(HOME, incognito = true)
+                    3 -> addHomeTab(incognito = true)
                     4 -> showBookmarksDialog()
                     5 -> saveCurrentBookmark()
                     6 -> openIntegratedDownloadSheet()
@@ -1284,13 +1356,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 val size = if (total > 0) "${formatBytes(done)} / ${formatBytes(total)}" else formatBytes(done)
                 ids.add(id)
-                labels.add("$title\\n$state${if (percent >= 0) " • $percent%" else ""} • $size")
+                labels.add("$title\n$state${if (percent >= 0) " • $percent%" else ""} • $size")
             }
         }
 
         if (ids.isEmpty()) {
             AlertDialog.Builder(this)
-                .setTitle("تنزيلات NOVA")
+                .setTitle("تنزيلات MOHAMED")
                 .setMessage("لا توجد تنزيلات مسجلة حتى الآن.")
                 .setPositiveButton("تحديث") { _, _ -> showDownloads() }
                 .setNegativeButton("إغلاق", null)
@@ -1299,7 +1371,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("تنزيلات NOVA (${ids.size})")
+            .setTitle("تنزيلات MOHAMED (${ids.size})")
             .setItems(labels.toTypedArray()) { _, which ->
                 showDownloadItemActions(ids[which])
             }
@@ -1374,7 +1446,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "تعذر الوصول لمجلد الحفظ", Toast.LENGTH_SHORT).show()
             return
         }
-        val fileName = "NovaBrowser_${System.currentTimeMillis()}.mht"
+        val fileName = "MohamedBrowser_${System.currentTimeMillis()}.mht"
         val outPath = "${dir.absolutePath}/$fileName"
         tab.web.saveWebArchive(outPath, false) { path ->
             runOnUiThread {
