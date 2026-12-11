@@ -390,12 +390,14 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
 
-                    if (isVideoUrl(fullUrl)) {
+                    // Ignore byte-range/chunk requests; they are not separate downloadable videos.
+                    val hasRange = request.requestHeaders.keys.any { it.equals("Range", true) }
+                    if (isVideoUrl(fullUrl) && !hasRange) {
                         runOnUiThread {
                             val tab = tabs.firstOrNull { it.web === view }
                             if (tab != null) {
-                                tab.caughtMedia.add(fullUrl)
-                                updateFloatingDownloadButton()
+                                addVideoCandidate(tab, fullUrl)
+                                if (tabs.indexOf(tab) == active) updateFloatingDownloadButton()
                             }
                         }
                     }
@@ -684,14 +686,34 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // Detect only real video resources. This prevents the old 195-item mixed media list.
+    // Accept only a real video file path or one manifest URL. Never match an extension
+    // appearing in an arbitrary query string (a common source of dozens of false results).
     private fun isVideoUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
-        val path = lower.substringBefore('#')
-        return listOf(".mp4", ".webm", ".m4v", ".mov", ".m3u8", ".mpd").any { ext ->
-            path.contains(ext)
-        }
+        val uri = try { Uri.parse(url) } catch (_: Exception) { return false }
+        if (!uri.scheme.equals("http", true) && !uri.scheme.equals("https", true)) return false
+        val path = (uri.path ?: "").lowercase()
+        return path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".m4v") ||
+            path.endsWith(".mov") || path.endsWith(".m3u8") || path.endsWith(".mpd")
+    }
+
+    private fun isDirectVideoFile(url: String): Boolean {
+        val path = try { Uri.parse(url).path.orEmpty().lowercase() } catch (_: Exception) { return false }
+        return path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".m4v") || path.endsWith(".mov")
+    }
+
+    // Signed query parameters often change while the actual media path stays the same.
+    private fun videoIdentity(url: String): String = try {
+        val u = Uri.parse(url)
+        (u.host.orEmpty() + u.path.orEmpty()).lowercase()
+    } catch (_: Exception) { url.substringBefore('?').lowercase() }
+
+    private fun addVideoCandidate(tab: BrowserTab, url: String, height: Int = 0) {
+        if (!isVideoUrl(url)) return
+        val identity = videoIdentity(url)
+        val existing = tab.caughtMedia.firstOrNull { videoIdentity(it) == identity }
+        if (existing == null && tab.caughtMedia.size < 8) tab.caughtMedia.add(url)
+        val stored = existing ?: url
+        if (height > 0) tab.videoHeights[stored] = height
     }
 
     private fun updateFloatingDownloadButton() {
@@ -732,8 +754,7 @@ class MainActivity : AppCompatActivity() {
                         val item = array.optJSONObject(i) ?: continue
                         val url = item.optString("url")
                         if (isVideoUrl(url)) {
-                            tab.caughtMedia.add(url)
-                            tab.videoHeights[url] = item.optInt("height", 0)
+                            addVideoCandidate(tab, url, item.optInt("height", 0))
                         }
                     }
                 }
@@ -746,24 +767,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun videoQualityLabel(url: String, height: Int = 0): String {
-        if (height > 0) return when {
-            height >= 2000 -> "${height}p · 4K"
-            height >= 1000 -> "${height}p · Full HD"
-            height >= 700 -> "${height}p · HD"
-            height >= 400 -> "${height}p · SD"
-            else -> "${height}p"
+        val value = if (height > 0) height else run {
+            val uri = try { Uri.parse(url) } catch (_: Exception) { null }
+            val path = uri?.lastPathSegment.orEmpty().lowercase()
+            val query = uri?.queryParameterNames.orEmpty().associateWith { key -> uri?.getQueryParameter(key).orEmpty() }
+            val source = path + " " + query.filterKeys {
+                it in setOf("quality", "resolution", "height", "format")
+            }.values.joinToString(" ")
+            Regex("(?:^|[^0-9])(2160|1440|1080|720|540|480|360|240)(?:p|[^0-9]|$)")
+                .find(source)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
         }
-        val decoded = try { Uri.decode(url).lowercase() } catch (_: Exception) { url.lowercase() }
-        val match = Regex("(2160|1440|1080|720|540|480|360|240)").find(decoded)
-        val value = match?.groupValues?.getOrNull(1)?.toIntOrNull()
-        return when (value) {
-            2160 -> "2160p · 4K"
-            1440 -> "1440p · QHD"
-            1080 -> "1080p · Full HD"
-            720 -> "720p · HD"
-            540, 480 -> "${value}p · SD"
-            360, 240 -> "${value}p"
-            else -> if (decoded.contains(".m3u8") || decoded.contains(".mpd")) "بث متكيف · الجودة يحددها الموقع" else "جودة غير محددة"
+        return when {
+            value >= 2000 -> "${value}p · 4K"
+            value >= 1400 -> "${value}p · QHD"
+            value >= 1000 -> "${value}p · Full HD"
+            value >= 700 -> "${value}p · HD"
+            value >= 400 -> "${value}p · SD"
+            value > 0 -> "${value}p"
+            url.substringBefore('?').substringBefore('#').endsWith(".m3u8", true) ||
+                url.substringBefore('?').substringBefore('#').endsWith(".mpd", true) -> "بث متكيف · الجودة يحددها الموقع"
+            else -> "جودة غير معلومة · ملف مباشر"
         }
     }
 
@@ -1080,12 +1103,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showCaughtMediaDialog() {
         val tab = current()
-        val list = tab?.caughtMedia?.toList().orEmpty()
+        val list = tab?.caughtMedia?.distinctBy { videoIdentity(it) }.orEmpty()
         if (list.isEmpty()) {
             AlertDialog.Builder(this)
                 .setTitle("تحميل الفيديو")
-                .setMessage("لم يتم العثور على رابط فيديو مباشر في الصفحة حتى الآن. شغّل الفيديو وانتظر قليلًا ثم اضغط زر التحميل مرة أخرى. بعض المواقع تستخدم بثًا محميًا أو روابط مؤقتة لا تكشف جودات بديلة للمتصفح.")
-                .setPositiveButton("فحص الصفحة") { _, _ ->
+                .setMessage("لم نعثر على ملف فيديو مباشر. شغّل الفيديو ثم أعد الفحص. بعض المواقع، ومنها Facebook أحيانًا، تستخدم بثًا مجزأً أو روابط مؤقتة لا تكشف للمتصفح ملفات MP4 منفصلة بجودات متعددة. لن نعرض أجزاء البث كأنها فيديوهات كاملة.")
+                .setPositiveButton("فحص مرة أخرى") { _, _ ->
                     current()?.web?.let { scanPageVideos(it) { showCaughtMediaDialog() } }
                 }
                 .setNegativeButton("إغلاق", null)
@@ -1093,36 +1116,38 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val unique = list.distinct()
-        val labels = unique.mapIndexed { index, url ->
-            val quality = videoQualityLabel(url, tab?.videoHeights?.get(url) ?: 0)
-            "${index + 1}. $quality\n${if (url.substringBefore('?').endsWith(".m3u8", true) || url.substringBefore('?').endsWith(".mpd", true)) "بث مباشر/متكيف – لا يمكن تنزيله كملف عادي" else "فيديو قابل للتجربة في التنزيل"}"
+        val labels = list.mapIndexed { index, url ->
+            val height = tab?.videoHeights?.get(url) ?: 0
+            val quality = videoQualityLabel(url, height)
+            val type = if (isDirectVideoFile(url)) "ملف فيديو مباشر" else "بث متكيف — لا يُنزّل كملف MP4 مباشر"
+            "${index + 1}. $quality\n$type"
         }.toTypedArray()
 
         AlertDialog.Builder(this)
-            .setTitle("الفيديوهات المتاحة (${unique.size})")
+            .setTitle("الفيديوهات المباشرة (${list.size})")
             .setItems(labels) { _, which ->
-                val url = unique[which]
-                val lower = url.substringBefore('?').lowercase()
-                if (lower.endsWith(".m3u8") || lower.endsWith(".mpd")) {
+                val url = list[which]
+                if (!isDirectVideoFile(url)) {
                     AlertDialog.Builder(this)
-                        .setTitle(videoQualityLabel(url, tab?.videoHeights?.get(url) ?: 0))
-                        .setMessage("الموقع أتاح رابط بث متكيف وليس ملف MP4 مباشرًا. لا أستطيع استخراج أو فك تشفير بث محمي. إذا أتاح الموقع ملفات MP4 بجودات متعددة فستظهر هنا كل جودة كرابط مستقل.")
+                        .setTitle("هذا بث وليس ملف فيديو مباشرًا")
+                        .setMessage("الموقع لم يعطِ المتصفح ملف MP4 مستقلًا. لن ننزّل ملفًا صغيرًا أو جزءًا ناقصًا ونسميه فيديو. إذا كان الموقع يتيح ملفات MP4 بجودات مختلفة فستظهر كخيارات منفصلة.")
                         .setPositiveButton("حسنًا", null)
                         .show()
-                } else {
-                    val quality = videoQualityLabel(url, tab?.videoHeights?.get(url) ?: 0)
-                    val fileName = "MOHAMED_VIDEO_${quality.substringBefore(' ')}_${System.currentTimeMillis()}.mp4"
-                    AlertDialog.Builder(this)
-                        .setTitle("تنزيل الفيديو")
-                        .setMessage("الجودة المكتشفة: $quality\nسيتم حفظ الفيديو في مجلد Download.")
-                        .setPositiveButton("تنزيل") { _, _ ->
-                            startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "video/mp4")
-                        }
-                        .setNeutralButton("نسخ الرابط") { _, _ -> copyToClipboard(url) }
-                        .setNegativeButton("إلغاء", null)
-                        .show()
+                    return@setItems
                 }
+                val quality = videoQualityLabel(url, tab?.videoHeights?.get(url) ?: 0)
+                val ext = try { Uri.parse(url).lastPathSegment?.substringAfterLast('.', "mp4") } catch (_: Exception) { "mp4" }
+                val fileName = "MOHAMED_VIDEO_${quality.substringBefore(' ')}_${System.currentTimeMillis()}.$ext"
+                AlertDialog.Builder(this)
+                    .setTitle("تنزيل الفيديو")
+                    .setMessage("الجودة: $quality\nسيتم استخدام ملفات تعريف الارتباط ومرجع الصفحة الحالي عند توفرهما. إذا رفض الموقع الرابط فلن يكون الملف صالحًا.")
+                    .setPositiveButton("تنزيل") { _, _ ->
+                        val activeTab = current()
+                        startDownloadRequest(url, fileName, activeTab?.web?.settings?.userAgentString.orEmpty(), "video/*", activeTab?.url.orEmpty())
+                    }
+                    .setNeutralButton("نسخ الرابط") { _, _ -> copyToClipboard(url) }
+                    .setNegativeButton("إلغاء", null)
+                    .show()
             }
             .setPositiveButton("فحص مرة أخرى") { _, _ ->
                 current()?.web?.let { scanPageVideos(it) { showCaughtMediaDialog() } }
@@ -1168,7 +1193,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun startDownloadRequest(url: String, fileName: String, userAgent: String, mime: String) {
+    private fun startDownloadRequest(url: String, fileName: String, userAgent: String, mime: String, referer: String = current()?.url.orEmpty()) {
         val parsed = try { Uri.parse(url) } catch (_: Exception) { null }
         if (parsed == null || !(parsed.scheme.equals("http", true) || parsed.scheme.equals("https", true))) {
             Toast.makeText(this, "الرابط غير صالح للتنزيل المباشر", Toast.LENGTH_LONG).show()
@@ -1200,6 +1225,14 @@ class MainActivity : AppCompatActivity() {
             if (!cookie.isNullOrBlank()) {
                 request.addRequestHeader("Cookie", cookie)
             }
+            if (referer.startsWith("http", true)) {
+                request.addRequestHeader("Referer", referer)
+                try {
+                    val origin = Uri.parse(referer).let { "${it.scheme}://${it.host}" }
+                    request.addRequestHeader("Origin", origin)
+                } catch (_: Exception) { }
+            }
+            request.addRequestHeader("Accept", "video/*,application/octet-stream;q=0.9,*/*;q=0.8")
 
             val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
             manager.enqueue(request)
