@@ -49,7 +49,9 @@ class MainActivity : AppCompatActivity() {
         var url: String = HOME,
         val isIncognito: Boolean = false,
         var textZoom: Int = 100,
-        val caughtMedia: LinkedHashSet<String> = linkedSetOf()
+        // Video-only candidates; images, documents and audio are deliberately excluded.
+        val caughtMedia: LinkedHashSet<String> = linkedSetOf(),
+        val videoHeights: LinkedHashMap<String, Int> = linkedMapOf()
     )
 
     private val tabs = mutableListOf<BrowserTab>()
@@ -63,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var address: EditText
     private lateinit var webHolder: FrameLayout
     private lateinit var bottom: LinearLayout
+    private lateinit var floatingDownloadButton: TextView
 
     private var dark = true
     private var adBlock = true
@@ -116,7 +119,7 @@ class MainActivity : AppCompatActivity() {
     private fun fg(): Int = if (dark) Color.WHITE else Color.rgb(25, 25, 28)
     private fun bg(): Int = if (dark) Color.rgb(15, 17, 22) else Color.rgb(241, 243, 247)
     private fun panel(): Int = if (dark) Color.rgb(28, 31, 39) else Color.WHITE
-    private fun accent(): Int = Color.rgb(66, 133, 244)
+    private fun accent(): Int = Color.rgb(124, 92, 255)
 
     private fun sharpBox(color: Int, radiusDp: Int = 8): GradientDrawable =
         GradientDrawable().apply {
@@ -209,7 +212,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(webHolder, LinearLayout.LayoutParams(-1, 0, 1f))
 
         // Floating download shortcut, displayed above the web page.
-        val floatingDownload = TextView(this).apply {
+        floatingDownloadButton = TextView(this).apply {
             text = "⬇"
             textSize = 25f
             gravity = Gravity.CENTER
@@ -221,17 +224,22 @@ class MainActivity : AppCompatActivity() {
                 setStroke(dp(2), Color.WHITE)
             }
             elevation = dp(8).toFloat()
-            contentDescription = "فتح قائمة التحميلات"
+            contentDescription = "عرض الفيديوهات وجودات التحميل"
             isClickable = true
             isFocusable = true
-            setOnClickListener { openIntegratedDownloadSheet() }
+            visibility = View.GONE
+            setOnClickListener {
+                val web = current()?.web
+                if (web != null) scanPageVideos(web) { showCaughtMediaDialog() }
+                else showCaughtMediaDialog()
+            }
             setOnLongClickListener {
                 showCaughtMediaDialog()
                 true
             }
         }
         webHolder.addView(
-            floatingDownload,
+            floatingDownloadButton,
             FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM or Gravity.END).apply {
                 setMargins(0, 0, dp(16), dp(16))
             }
@@ -382,9 +390,13 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
 
-                    if (isInterestingMediaUrl(fullUrl)) {
+                    if (isVideoUrl(fullUrl)) {
                         runOnUiThread {
-                            tabs.firstOrNull { it.web === view }?.caughtMedia?.add(fullUrl)
+                            val tab = tabs.firstOrNull { it.web === view }
+                            if (tab != null) {
+                                tab.caughtMedia.add(fullUrl)
+                                updateFloatingDownloadButton()
+                            }
                         }
                     }
 
@@ -394,6 +406,11 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                     val tab = tabs.firstOrNull { it.web === view } ?: return
                     if (!url.isNullOrBlank()) {
+                        if (tab.url != url) {
+                            tab.caughtMedia.clear()
+                            tab.videoHeights.clear()
+                            if (tabs.indexOf(tab) == active) updateFloatingDownloadButton()
+                        }
                         tab.url = if (url.startsWith("https://mohamed.browser/")) "about:home" else url
                         if (tabs.indexOf(tab) == active) {
                             address.setText(if (tab.url == "about:home") "صفحة البداية" else tab.url)
@@ -424,6 +441,7 @@ class MainActivity : AppCompatActivity() {
                         addHistory(tab.title, tab.url)
                     }
                     refreshTabs()
+                    scanPageVideos(view)
                 }
             }
 
@@ -666,11 +684,86 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun isInterestingMediaUrl(url: String): Boolean {
+    // Detect only real video resources. This prevents the old 195-item mixed media list.
+    private fun isVideoUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
-        return mediaExtensions.any { ext ->
-            lower.contains("$ext?") || lower.endsWith(ext) || lower.contains("$ext&")
+        val path = lower.substringBefore('#')
+        return listOf(".mp4", ".webm", ".m4v", ".mov", ".m3u8", ".mpd").any { ext ->
+            path.contains(ext)
+        }
+    }
+
+    private fun updateFloatingDownloadButton() {
+        if (!::floatingDownloadButton.isInitialized) return
+        val count = current()?.caughtMedia?.size ?: 0
+        floatingDownloadButton.visibility = if (count > 0) View.VISIBLE else View.GONE
+        floatingDownloadButton.contentDescription = if (count > 0)
+            "الفيديوهات المكتشفة: $count" else "لا توجد فيديوهات مكتشفة"
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun scanPageVideos(web: WebView, onComplete: (() -> Unit)? = null) {
+        val script = """
+            (function() {
+              var out = [];
+              var nodes = document.querySelectorAll('video');
+              nodes.forEach(function(v) {
+                var urls = [];
+                if (v.currentSrc) urls.push(v.currentSrc);
+                if (v.src) urls.push(v.src);
+                v.querySelectorAll('source').forEach(function(s) {
+                  if (s.src) urls.push(s.src);
+                });
+                urls.forEach(function(u) {
+                  if (u && /^https?:/i.test(u)) out.push({url:u, height:v.videoHeight || 0});
+                });
+              });
+              return JSON.stringify(out);
+            })();
+        """.trimIndent()
+        web.evaluateJavascript(script) { result ->
+            try {
+                val payload = org.json.JSONTokener(result ?: "\"[]\"").nextValue() as? String
+                val array = JSONArray(payload ?: "[]")
+                val tab = tabs.firstOrNull { it.web === web }
+                if (tab != null) {
+                    for (i in 0 until array.length()) {
+                        val item = array.optJSONObject(i) ?: continue
+                        val url = item.optString("url")
+                        if (isVideoUrl(url)) {
+                            tab.caughtMedia.add(url)
+                            tab.videoHeights[url] = item.optInt("height", 0)
+                        }
+                    }
+                }
+            } catch (_: Exception) { }
+            runOnUiThread {
+                if (web === current()?.web) updateFloatingDownloadButton()
+                onComplete?.invoke()
+            }
+        }
+    }
+
+    private fun videoQualityLabel(url: String, height: Int = 0): String {
+        if (height > 0) return when {
+            height >= 2000 -> "${height}p · 4K"
+            height >= 1000 -> "${height}p · Full HD"
+            height >= 700 -> "${height}p · HD"
+            height >= 400 -> "${height}p · SD"
+            else -> "${height}p"
+        }
+        val decoded = try { Uri.decode(url).lowercase() } catch (_: Exception) { url.lowercase() }
+        val match = Regex("(2160|1440|1080|720|540|480|360|240)").find(decoded)
+        val value = match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return when (value) {
+            2160 -> "2160p · 4K"
+            1440 -> "1440p · QHD"
+            1080 -> "1080p · Full HD"
+            720 -> "720p · HD"
+            540, 480 -> "${value}p · SD"
+            360, 240 -> "${value}p"
+            else -> if (decoded.contains(".m3u8") || decoded.contains(".mpd")) "بث متكيف · الجودة يحددها الموقع" else "جودة غير محددة"
         }
     }
 
@@ -688,6 +781,7 @@ class MainActivity : AppCompatActivity() {
         webHolder.removeAllViews()
         webHolder.addView(tab.web, FrameLayout.LayoutParams(-1, -1))
         address.setText(if (tab.url == "about:home") "صفحة البداية" else tab.url)
+        updateFloatingDownloadButton()
     }
 
     private fun homePageHtml(): String = """
@@ -698,17 +792,18 @@ class MainActivity : AppCompatActivity() {
           <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
           <title>MOHAMED BROWSER</title>
           <style>
-            *{box-sizing:border-box} body{margin:0;min-height:100vh;background:radial-gradient(circle at 15% 5%,#263d65 0,#111827 42%,#0b1020 100%);color:#f8fafc;font-family:Arial,Tahoma,sans-serif;padding:28px 18px 36px}
-            .wrap{max-width:720px;margin:0 auto}.brand{font-size:13px;letter-spacing:3px;color:#9db8ff;font-weight:800;text-align:center;margin-top:8vh}
-            h1{text-align:center;font-size:30px;margin:12px 0 8px}.sub{text-align:center;color:#aab7cc;font-size:14px;margin:0 0 28px}
-            form{display:flex;gap:8px;background:#fff;padding:7px;border-radius:18px;box-shadow:0 14px 38px #0005}
+            *{box-sizing:border-box} body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 8% 8%,#4930a8 0,transparent 34%),radial-gradient(ellipse at 92% 28%,#075985 0,transparent 32%),radial-gradient(ellipse at 55% 100%,#7c2d72 0,transparent 35%),linear-gradient(145deg,#10152d,#101827 58%,#091323);color:#f8fafc;font-family:Arial,Tahoma,sans-serif;padding:28px 18px 36px}
+            .wrap{max-width:720px;margin:0 auto}.brand{font-size:13px;letter-spacing:3px;color:#c4b5fd;font-weight:900;text-align:center;margin-top:7vh;text-shadow:0 0 22px #a78bfa88}
+            h1{text-align:center;font-size:30px;margin:14px 0 9px;text-shadow:0 4px 24px #0008}.sub{text-align:center;color:#cbd5e1;font-size:14px;margin:0 0 28px}
+            form{display:flex;gap:8px;background:#fff;padding:7px;border-radius:20px;box-shadow:0 16px 42px #02061788,0 0 0 2px #ffffff30}
             input{flex:1;min-width:0;border:0;outline:0;padding:12px 10px;font-size:16px;color:#172033;background:transparent}
-            button{border:0;border-radius:13px;background:#3978ef;color:white;padding:0 19px;font-weight:700;font-size:15px}
-            .section{font-size:13px;color:#aab7cc;margin:30px 2px 13px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-            a.tile{color:#f8fafc;text-decoration:none;background:#ffffff12;border:1px solid #ffffff18;border-radius:17px;min-height:94px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;font-size:12px;backdrop-filter:blur(12px)}
-            .ico{width:38px;height:38px;border-radius:13px;background:#ffffff18;display:grid;place-items:center;font-size:21px}
-            .foot{text-align:center;color:#71809b;font-size:11px;margin-top:36px}
-            @media(max-width:380px){.grid{gap:8px}a.tile{min-height:82px}.ico{width:34px;height:34px}}
+            button{border:0;border-radius:15px;background:linear-gradient(135deg,#8b5cf6,#3b82f6 55%,#06b6d4);color:white;padding:0 19px;font-weight:800;font-size:15px;box-shadow:0 6px 18px #3b82f655}
+            .section{font-size:13px;color:#e2e8f0;margin:30px 2px 13px;font-weight:700}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+            a.tile{color:#f8fafc;text-decoration:none;background:linear-gradient(145deg,#ffffff20,#ffffff09);border:1px solid #ffffff28;border-radius:19px;min-height:98px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;font-size:12px;backdrop-filter:blur(14px);box-shadow:0 8px 22px #02061738;transition:transform .16s,border-color .16s}
+            a.tile:active{transform:scale(.96);border-color:#c4b5fd}.ico{width:40px;height:40px;border-radius:14px;background:linear-gradient(135deg,#ffffff32,#ffffff12);display:grid;place-items:center;font-size:21px;box-shadow:inset 0 1px #ffffff38}
+            a.tile:nth-child(4n+1) .ico{background:linear-gradient(135deg,#7c3aed,#4f46e5)}a.tile:nth-child(4n+2) .ico{background:linear-gradient(135deg,#ef4444,#f97316)}a.tile:nth-child(4n+3) .ico{background:linear-gradient(135deg,#0891b2,#2563eb)}a.tile:nth-child(4n) .ico{background:linear-gradient(135deg,#059669,#0d9488)}
+            .foot{text-align:center;color:#a5b4c8;font-size:11px;margin-top:36px}
+            @media(max-width:380px){.grid{gap:8px}a.tile{min-height:84px}.ico{width:35px;height:35px}}
           </style>
         </head>
         <body><main class="wrap">
@@ -729,6 +824,10 @@ class MainActivity : AppCompatActivity() {
             <a class="tile" href="https://mail.google.com"><span class="ico">✉️</span><span>Gmail</span></a>
             <a class="tile" href="https://www.bing.com"><span class="ico">ⓑ</span><span>Bing</span></a>
             <a class="tile" href="https://duckduckgo.com"><span class="ico">🦆</span><span>DuckDuckGo</span></a>
+            <a class="tile" href="https://web.telegram.org"><span class="ico">✈️</span><span>Telegram</span></a>
+            <a class="tile" href="https://www.instagram.com"><span class="ico">📸</span><span>Instagram</span></a>
+            <a class="tile" href="https://www.google.com/maps"><span class="ico">📍</span><span>Maps</span></a>
+            <a class="tile" href="https://chatgpt.com"><span class="ico">✳️</span><span>ChatGPT</span></a>
           </div>
           <div class="foot">صفحة البداية الخاصة بمتصفح MOHAMED</div>
         </main></body></html>
@@ -749,6 +848,8 @@ class MainActivity : AppCompatActivity() {
         tab.title = "صفحة البداية"
         tab.url = "about:home"
         tab.caughtMedia.clear()
+        tab.videoHeights.clear()
+        updateFloatingDownloadButton()
         tab.web.loadDataWithBaseURL("https://mohamed.browser/", homePageHtml(), "text/html", "UTF-8", null)
         address.setText("صفحة البداية")
         refreshTabs()
@@ -978,36 +1079,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showCaughtMediaDialog() {
-        val list = current()?.caughtMedia?.toList().orEmpty()
+        val tab = current()
+        val list = tab?.caughtMedia?.toList().orEmpty()
         if (list.isEmpty()) {
             AlertDialog.Builder(this)
-                .setTitle("الروابط الملتقطة")
-                .setMessage("لم يتم التقاط روابط مباشرة بعد في هذه الصفحة.")
-                .setPositiveButton("حسنًا", null)
+                .setTitle("تحميل الفيديو")
+                .setMessage("لم يتم العثور على رابط فيديو مباشر في الصفحة حتى الآن. شغّل الفيديو وانتظر قليلًا ثم اضغط زر التحميل مرة أخرى. بعض المواقع تستخدم بثًا محميًا أو روابط مؤقتة لا تكشف جودات بديلة للمتصفح.")
+                .setPositiveButton("فحص الصفحة") { _, _ ->
+                    current()?.web?.let { scanPageVideos(it) { showCaughtMediaDialog() } }
+                }
+                .setNegativeButton("إغلاق", null)
                 .show()
             return
         }
 
-        val labels = list.mapIndexed { idx, mediaUrl ->
-            val name = URLUtil.guessFileName(mediaUrl, null, null)
-            "${idx + 1}. $name\n$mediaUrl"
+        val unique = list.distinct()
+        val labels = unique.mapIndexed { index, url ->
+            val quality = videoQualityLabel(url, tab?.videoHeights?.get(url) ?: 0)
+            "${index + 1}. $quality\n${if (url.substringBefore('?').endsWith(".m3u8", true) || url.substringBefore('?').endsWith(".mpd", true)) "بث مباشر/متكيف – لا يمكن تنزيله كملف عادي" else "فيديو قابل للتجربة في التنزيل"}"
         }.toTypedArray()
 
         AlertDialog.Builder(this)
-            .setTitle("الروابط الملتقطة (${list.size})")
+            .setTitle("الفيديوهات المتاحة (${unique.size})")
             .setItems(labels) { _, which ->
-                val url = list[which]
-                val fileName = URLUtil.guessFileName(url, null, null)
-                    .ifBlank { "MOHAMED_MEDIA_${System.currentTimeMillis()}" }
-                AlertDialog.Builder(this)
-                    .setTitle("إجراء على الرابط")
-                    .setMessage(url)
-                    .setPositiveButton("تحميل مباشر") { _, _ ->
-                        startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "")
-                    }
-                    .setNeutralButton("نسخ") { _, _ -> copyToClipboard(url) }
-                    .setNegativeButton("مشاركة") { _, _ -> shareText(url) }
-                    .show()
+                val url = unique[which]
+                val lower = url.substringBefore('?').lowercase()
+                if (lower.endsWith(".m3u8") || lower.endsWith(".mpd")) {
+                    AlertDialog.Builder(this)
+                        .setTitle(videoQualityLabel(url, tab?.videoHeights?.get(url) ?: 0))
+                        .setMessage("الموقع أتاح رابط بث متكيف وليس ملف MP4 مباشرًا. لا أستطيع استخراج أو فك تشفير بث محمي. إذا أتاح الموقع ملفات MP4 بجودات متعددة فستظهر هنا كل جودة كرابط مستقل.")
+                        .setPositiveButton("حسنًا", null)
+                        .show()
+                } else {
+                    val quality = videoQualityLabel(url, tab?.videoHeights?.get(url) ?: 0)
+                    val fileName = "MOHAMED_VIDEO_${quality.substringBefore(' ')}_${System.currentTimeMillis()}.mp4"
+                    AlertDialog.Builder(this)
+                        .setTitle("تنزيل الفيديو")
+                        .setMessage("الجودة المكتشفة: $quality\nسيتم حفظ الفيديو في مجلد Download.")
+                        .setPositiveButton("تنزيل") { _, _ ->
+                            startDownloadRequest(url, fileName, current()?.web?.settings?.userAgentString.orEmpty(), "video/mp4")
+                        }
+                        .setNeutralButton("نسخ الرابط") { _, _ -> copyToClipboard(url) }
+                        .setNegativeButton("إلغاء", null)
+                        .show()
+                }
+            }
+            .setPositiveButton("فحص مرة أخرى") { _, _ ->
+                current()?.web?.let { scanPageVideos(it) { showCaughtMediaDialog() } }
             }
             .setNegativeButton("إغلاق", null)
             .show()
