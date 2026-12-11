@@ -1036,15 +1036,17 @@ class MainActivity : AppCompatActivity() {
         val targetUrl = caught.firstOrNull() ?: pageUrl
 
         val actions = mutableListOf<Pair<String, () -> Unit>>()
-        if (targetUrl.startsWith("http")) {
-            actions += "تحميل مباشر للرابط الحالي/الملتقط" to {
+        if (targetUrl.startsWith("http://", true) || targetUrl.startsWith("https://", true)) {
+            // Keep actions in the list itself. Supplying both setMessage and setItems
+            // can hide the list on some Android AlertDialog implementations.
+            actions += "فتح SaveFrom مع إرسال الرابط تلقائيًا" to { openSaveFrom(targetUrl) }
+            actions += "فتح صفحة SaveFrom العربية (نسخ الرابط للصق)" to { openSaveFromHome(targetUrl) }
+            actions += "تنزيل مباشر للرابط الحالي/الملتقط" to {
                 val fileName = URLUtil.guessFileName(targetUrl, null, null)
                     .ifBlank { "MOHAMED_${System.currentTimeMillis()}" }
                 startDownloadRequest(targetUrl, fileName, tab?.web?.settings?.userAgentString.orEmpty(), "")
             }
-            actions += "فتح SaveFrom مع إرسال الرابط تلقائيًا" to { openSaveFrom(targetUrl) }
-            actions += "فتح صفحة SaveFrom العربية" to { openSaveFromHome(targetUrl) }
-            actions += "نسخ الرابط" to { copyToClipboard(targetUrl) }
+            actions += "نسخ رابط الفيديو" to { copyToClipboard(targetUrl) }
             quickExtractors.forEach { (name, base) ->
                 actions += "جلب عبر أداة: $name" to { openExtractor(base, targetUrl) }
             }
@@ -1055,8 +1057,7 @@ class MainActivity : AppCompatActivity() {
         actions += "عرض التنزيلات على الجهاز" to { showDownloads() }
 
         AlertDialog.Builder(this)
-            .setTitle("التحميل المدمج")
-            .setMessage(if (targetUrl.isNotBlank()) "الرابط:\n$targetUrl\n\nيمكنك التنزيل مباشرة أو فتح SaveFrom." else "اختر إجراء التحميل")
+            .setTitle("اختر طريقة التحميل")
             .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
                 actions.getOrNull(which)?.second?.invoke()
             }
@@ -1070,10 +1071,17 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "لا يوجد رابط فيديو صالح لإرساله إلى SaveFrom", Toast.LENGTH_LONG).show()
             return
         }
-        copyToClipboard(sourceUrl)
-        val shortcutUrl = "https://sfrom.net/$sourceUrl"
+        val parsed = Uri.parse(sourceUrl)
+        val normalizedUrl = if (parsed.host.equals("m.youtube.com", ignoreCase = true)) {
+            parsed.buildUpon().authority("www.youtube.com").build().toString()
+        } else {
+            sourceUrl
+        }
+        copyToClipboard(normalizedUrl)
+        // SaveFrom documents the sfrom.net/<original-url> shortcut.
+        val shortcutUrl = "https://sfrom.net/$normalizedUrl"
         addTab(shortcutUrl, incognito = current()?.isIncognito == true)
-        Toast.makeText(this, "تم فتح اختصار SaveFrom بالرابط. إذا لم يتعرف الموقع عليه، الصق الرابط المنسوخ في خانة الموقع.", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "تم فتح SaveFrom بالرابط. إذا لم تظهر النتائج، الصق الرابط المنسوخ في خانة الموقع.", Toast.LENGTH_LONG).show()
     }
 
     // Opens the exact Arabic SaveFrom page requested by the user as a manual fallback.
